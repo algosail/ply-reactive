@@ -545,7 +545,7 @@ Checks whether two occurrences have equal timestamps and equal values.
 
 #### `.showOccurrence ( Show a => ( Occurrence a ) -- Str ) ::`
 
-Formats an occurrence as "<time> <value>".
+Formats an occurrence as `"<time> <value>"`.
 
 ---
 

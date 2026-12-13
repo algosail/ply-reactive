@@ -12,7 +12,7 @@
   dup2 [ time>> ] bia equal [ [ value>> ] bia equal ] dip and
 ] ::
 
-'' Formats an occurrence as "<time> <value>".
+'' Formats an occurrence as `"<time> <value>"`.
 .showOccurrence ( Show a => ( Occurrence a ) -- Str ) [
   [ time>> show " " concat ] [ value>> show ] bi concat
 ] ::
