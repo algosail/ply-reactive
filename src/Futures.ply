@@ -1,0 +1,181 @@
+'' A stream of futures becomes a stream of values. NeverState is skipped.
+'' Ordered waits for the previous future. Latest drops a value once a newer one has resolved sooner.
+
+( flatFuturesFrom, flatFutures, flatFuturesOrderedFrom, flatFuturesOrdered,
+  flatFuturesLatestFrom, flatFuturesLatest ) @
+
+"@plylang/prelude" ( map, fold, any, isEmpty, lt, max ) ~
+"@plylang/maybe" ( Maybe, Just, Nothing, fromJust ) ~
+"@plylang/arrays" ( head, skip ) ~
+"@plylang/arrays/Array/ST" ( STArray, new, push, unsafeFreeze ) ~
+"Behavior" ( Behavior, fromFunction ) ~
+"Future" ( Future, FutureState, Resolved, Pending, NeverState, futureState, futureAt, neverFuture ) ~
+"Now" ( Now, sample, runAt ) ~
+"Occurrence" ( Occurrence ) ~
+"Stream" ( Stream, streamFrom, occurrences, insertOccurrence ) ~
+
+.joinOcc ( Num ( FutureState a ) -- ( Maybe ( Occurrence a ) ) ) [
+  _ NeverState -> drop2 Nothing,
+  _ Resolved -> Resolved>> Occurrence Just,
+  _ Pending -> Pending>> Occurrence>> [ max ] dip Occurrence Just
+] ::
+
+.resolve ( ( Occurrence ( Future a ) ) -- ( Maybe ( Occurrence a ) ) ) [
+  Occurrence>> futureState joinOcc
+] ::
+
+.resolved ( ( Stream ( Future a ) ) -- ( Array ( Maybe ( Occurrence a ) ) ) ) [
+  occurrences [ resolve ] map
+] ::
+
+.insertMaybe ( ( Array ( Occurrence a ) ) ( Maybe ( Occurrence a ) ) -- ( Array ( Occurrence a ) ) ) [
+  _ Nothing -> drop,
+  _ Just -> Just>> insertOccurrence
+] ::
+
+.flattenLater ( ( Array ( Maybe ( Occurrence a ) ) ) -- ( Array ( Occurrence a ) ) ) [
+  <> [ insertMaybe ] fold
+] ::
+
+.futuresFlat ( ( Stream ( Future a ) ) -- ( Stream a ) ) [
+  resolved flattenLater streamFrom
+] ::
+
+.atFlat ( Num ( Stream ( Future a ) ) -- ( Stream a ) ) [
+  nip futuresFlat
+] ::
+
+'' Behavior returning a stream of values as each future in the input stream resolves.
+.flatFuturesFrom ( ( Stream ( Future a ) ) -- ( Behavior ( Stream a ) ) ) [
+  [ atFlat ] cons fromFunction
+] ::
+
+'' Flattens a stream of futures into a stream emitting each value when its future resolves.
+.flatFutures ( ( Stream ( Future a ) ) -- ( Now ( Stream a ) ) ) [
+  flatFuturesFrom sample
+] ::
+
+.Pace ( a.
+  Pace
+    .acc ( STArray ( Occurrence a ) )
+    .gate ( Maybe Num )
+    .open Bool
+) ;
+
+.nextGate ( Num ( Maybe Num ) -- Num ) [
+  _ Nothing -> drop,
+  _ Just -> Just>> max
+] ::
+
+.stopPace ( ( Pace a ) -- ( Pace a ) ) [
+  Pace>> drop false Pace
+] ::
+
+.keepPace ( ( Pace a ) ( Occurrence a ) -- ( Pace a ) ) [
+  [ Pace>> drop ] dip Occurrence>>
+  [ swap nextGate dup ] dip
+  Occurrence
+  [ swap ] dip push
+  swap Just true Pace
+] ::
+
+.paceOne ( ( Pace a ) ( Maybe ( Occurrence a ) ) -- ( Pace a ) ) [
+  _ Nothing -> drop stopPace,
+  _ Just ->
+    over open>>
+    [ Just>> keepPace ]
+    [ drop ]
+    if
+] ::
+
+.foldPace ( ( Array ( Maybe ( Occurrence a ) ) ) -- ( Pace a ) ) [
+  new Nothing true Pace [ paceOne ] fold
+] ::
+
+.orderedFlat ( ( Stream ( Future a ) ) -- ( Stream a ) ) [
+  resolved foldPace acc>> unsafeFreeze streamFrom
+] ::
+
+.atOrdered ( Num ( Stream ( Future a ) ) -- ( Stream a ) ) [
+  nip orderedFlat
+] ::
+
+'' Behavior returning a stream of resolved future values in input stream order.
+.flatFuturesOrderedFrom ( ( Stream ( Future a ) ) -- ( Behavior ( Stream a ) ) ) [
+  [ atOrdered ] cons fromFunction
+] ::
+
+'' Flattens a stream of futures in order, waiting for earlier futures before emitting later ones.
+.flatFuturesOrdered ( ( Stream ( Future a ) ) -- ( Now ( Stream a ) ) ) [
+  flatFuturesOrderedFrom sample
+] ::
+
+.soonerThan ( ( Maybe ( Occurrence a ) ) ( Occurrence a ) -- Bool ) [
+  Nothing _ -> drop2 false,
+  Just _ -> [ Just>> time>> ] dip time>> lt
+] ::
+
+.blocked ( ( Occurrence a ) ( Array ( Maybe ( Occurrence a ) ) ) -- Bool ) [
+  swap [ soonerThan ] cons any
+] ::
+
+.arrive ( ( Array ( Occurrence a ) ) ( Array ( Maybe ( Occurrence a ) ) ) ( Maybe ( Occurrence a ) ) -- ( Array ( Occurrence a ) ) ) [
+  _ _ Nothing -> drop walkLatest,
+  _ _ Just ->
+    Just>>
+    dup2 swap blocked
+    [ drop ]
+    [ swap [ insertOccurrence ] dip ]
+    if
+    walkLatest
+] ::
+
+.walkLatest ( ( Array ( Occurrence a ) ) ( Array ( Maybe ( Occurrence a ) ) ) -- ( Array ( Occurrence a ) ) ) [
+  dup isEmpty
+  [ drop ]
+  [ dup 1 skip swap head fromJust arrive ]
+  if
+] ::
+
+.latestFlat ( ( Stream ( Future a ) ) -- ( Stream a ) ) [
+  resolved <> swap walkLatest streamFrom
+] ::
+
+.atLatest ( Num ( Stream ( Future a ) ) -- ( Stream a ) ) [
+  nip latestFlat
+] ::
+
+'' Behavior returning a stream of resolved future values, dropping any superseded by a newer future.
+.flatFuturesLatestFrom ( ( Stream ( Future a ) ) -- ( Behavior ( Stream a ) ) ) [
+  [ atLatest ] cons fromFunction
+] ::
+
+'' Flattens a stream of futures, dropping any value once a newer future resolves sooner.
+.flatFuturesLatest ( ( Stream ( Future a ) ) -- ( Now ( Stream a ) ) ) [
+  flatFuturesLatestFrom sample
+] ::
+
+' flatFutures emits each future at its own moment.
+' Ordered keeps stream order and waits. Latest drops a value a newer future already resolved.
+.mixed ( -- ( Stream ( Future Str ) ) ) [
+  < 1 5 "a" futureAt Occurrence
+    2 3 "b" futureAt Occurrence
+  > streamFrom
+] ::
+
+"loose" < < 3 "b" Occurrence 5 "a" Occurrence > > [
+  mixed flatFutures 0 runAt occurrences
+] ?
+
+"waiting" < < 5 "a" Occurrence 5 "b" Occurrence > > [
+  mixed flatFuturesOrdered 0 runAt occurrences
+] ?
+
+"newest" < < 3 "b" Occurrence > > [
+  mixed flatFuturesLatest 0 runAt occurrences
+] ?
+
+"blocked" < <> > [
+  < 1 neverFuture Occurrence 2 4 "b" futureAt Occurrence > streamFrom
+  flatFuturesOrdered 0 runAt occurrences
+] ?

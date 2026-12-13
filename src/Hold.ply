@@ -1,0 +1,323 @@
+'' Stateful behaviors. The outer behavior chooses the moment accumulation starts.
+'' sample inside Now takes that layer off.
+
+( stepperFrom, stepper, accumFrom, accum, scanFrom, scan,
+  switcherFrom, switcher, toggleFrom, toggle ) @
+
+"@plylang/prelude" (
+  concat, and, truth, falsity, map, join, fold, equal, gt, lte, add, inc
+) ~
+"@plylang/maybe" ( Maybe, Just, Nothing ) ~
+"@plylang/arrays/Array/ST" ( STArray, new, push, unsafeFreeze ) ~
+"@plylang/effect" ( Effect ) ~
+"@plylang/refs" ( Ref, new .newRef, read, write, modify_ ) ~
+"Behavior" ( Behavior, Discrete, behavior, fromFunction, sampleAt ) ~
+"Now" ( Now, sample, runAt ) ~
+"Occurrence" ( Occurrence ) ~
+"Stream" ( Stream, LiveStream, fromTime, occurrences, streamFrom, listenAt ) ~
+
+'' The accumulator at one moment.
+.Kept ( b.
+  Kept
+    .at Num
+    .acc b
+) ;
+
+.Hold ( a b.
+  Hold
+    .stream ( Stream a )
+    .seed b
+    .step ( a b -- b )
+    .cache ( Ref ( Maybe ( Kept b ) ) )
+) ;
+
+'' The occurrence value replaces the accumulator.
+.latest ( a a -- a ) [
+  drop
+] ::
+
+.foldOcc ( b ( Occurrence a ) Num ( a b -- b ) -- b ) [
+  [ over time>> swap gt ] dip
+  swap
+  [ drop2 ]
+  [ [ value>> swap ] dip call ]
+  if
+] ::
+
+.folded ( Num ( Stream a ) b ( a b -- b ) -- b ) [
+  [ [ occurrences ] dip ] dip
+  [ rot ] dip
+  [ foldOcc ] cons cons
+  fold
+] ::
+
+.inWindow ( ( Occurrence a ) Num Num -- Bool ) [
+  rot time>>
+  dup [ swap lte ] dip
+  rot gt and
+] ::
+
+.foldAfter ( b ( Occurrence a ) Num Num ( a b -- b ) -- b ) [
+  [ pick unrot inWindow ] dip
+  swap
+  [ [ value>> swap ] dip call ]
+  [ drop2 ]
+  if
+] ::
+
+.continued ( ( Stream a ) b Num Num ( a b -- b ) -- b ) [
+  [ foldAfter ] cons cons cons
+  [ [ occurrences ] dip ] dip
+  fold
+] ::
+
+.keptAcc ( b Num ( Ref ( Maybe ( Kept b ) ) ) -- b ) [
+  rot dup
+  [ swapd Kept Just write ] dip
+] ::
+
+.freshAcc ( Num ( Hold a b ) -- b ) [
+  dup2 Hold>> drop folded
+  unrot cache>> keptAcc
+] ::
+
+.stepKept ( Num ( Hold a b ) ( Kept b ) -- b ) [
+  swap [ stream>> ] [ step>> ] bi
+  [ rot [ swap Kept>> swap ] dip ] dip
+  continued
+] ::
+
+.continueAcc ( Num ( Hold a b ) ( Kept b ) -- b ) [
+  [ dup2 ] dip
+  stepKept
+  unrot cache>> keptAcc
+] ::
+
+.cachedAcc ( Num ( Hold a b ) ( Kept b ) -- b ) [
+  pick over at>> equal
+  [ nip nip acc>> ]
+  [ pick over at>> gt
+    [ continueAcc ]
+    [ drop freshAcc ]
+    if ]
+  if
+] ::
+
+.readKept ( Num ( Hold a b ) -- b ) [
+  dup cache>> read
+  [ Just -> Just>> cachedAcc,
+    Nothing -> drop freshAcc ] call
+] ::
+
+.started ( Num ( Stream a ) a -- ( Behavior a ) ) [
+  [ swap fromTime dup ] dip
+  [ latest ] Nothing newRef Hold
+  [ readKept ] cons
+  swap Discrete behavior
+] ::
+
+'' Behavior that, from the sampled moment, holds an initial value and updates on each stream occurrence.
+.stepperFrom ( ( Stream a ) a -- ( Behavior ( Behavior a ) ) ) [
+  [ started ] cons cons fromFunction
+] ::
+
+'' Creates a discrete behavior starting at the initial value and updating with each stream occurrence.
+.stepper ( ( Stream a ) a -- ( Now ( Behavior a ) ) ) [
+  stepperFrom sample
+] ::
+"heldStep" < 10 > [
+  < 2 10 Occurrence 5 40 Occurrence > streamFrom
+  0 stepper 0 runAt 4 sampleAt
+] ??
+
+.Run ( b.
+  Run
+    .acc b
+    .out ( STArray ( Occurrence b ) )
+) ;
+
+.emit ( ( Run b ) ( Occurrence a ) ( a b -- b ) -- ( Run b ) ) [
+  [ [ Run>> swap ] dip Occurrence>> ] dip
+  [ swap ] dip swap
+  [ [ swap ] dip call dup ] dip
+  swap Occurrence
+  [ swap ] dip push
+  Run
+] ::
+
+.scanLater ( ( Stream a ) b ( a b -- b ) -- ( Array ( Occurrence b ) ) ) [
+  [ [ occurrences ] dip new Run ] dip
+  [ emit ] cons
+  fold out>> unsafeFreeze
+] ::
+
+.scanListener ( a Num ( Ref b ) ( a b -- b ) ( b Num -- ( Effect Unit ) ) -- ( Effect Unit ) ) [
+  [ [ rot over read ] dip call tuck write swap ] dip call
+] ::
+
+.scanSubscribe ( ( b Num -- ( Effect Unit ) ) ( Stream a ) b ( a b -- b ) -- ( Effect Unit ) ) [
+  [ newRef ] dip
+  rot
+  [ rot [ scanListener ] cons cons cons ] dip
+  listenAt
+] ::
+
+.scanStream ( ( Stream a ) b ( a b -- b ) -- ( Stream b ) ) [
+  pick pick pick [ scanLater ] cons cons cons
+  [ [ scanSubscribe ] cons cons cons ] dip
+  swap LiveStream
+] ::
+
+.holdListener ( a Num ( Hold a b ) ( b Num -- ( Effect Unit ) ) -- ( Effect Unit ) ) [
+  [ rot drop over swap readKept swap ] dip call
+] ::
+
+.holdSubscribe ( ( b Num -- ( Effect Unit ) ) ( Hold a b ) -- ( Effect Unit ) ) [
+  dup stream>>
+  [ swap [ holdListener ] cons cons ] dip
+  listenAt
+] ::
+
+.buildBehavior ( ( Hold a b ) -- ( Behavior b ) ) [
+  dup [ readKept ] cons
+  over Hold>> drop [ scanLater ] cons cons cons
+  rot [ holdSubscribe ] cons
+  LiveStream Discrete
+  behavior
+] ::
+
+'' Samples of this behavior share the cache ref.
+'' The same moment returns the accumulator. A later moment applies occurrences after it.
+'' An earlier moment folds from the seed again.
+.accrued ( Num ( Stream a ) b ( a b -- b ) -- ( Behavior b ) ) [
+  [ [ swap fromTime ] dip ] dip
+  Nothing newRef Hold
+  buildBehavior
+] ::
+
+'' Behavior that, from the sampled moment, folds stream occurrences into a discrete behavior.
+.accumFrom ( ( Stream a ) b ( a b -- b ) -- ( Behavior ( Behavior b ) ) ) [
+  [ accrued ] cons cons cons fromFunction
+] ::
+"countEarly" < 3 > [
+  < 1 1 Occurrence 2 1 Occurrence 3 1 Occurrence > streamFrom
+  0 [ add ] accumFrom sample 0 runAt 3 sampleAt
+] ??
+
+'' Creates a discrete behavior by folding stream occurrences from an initial accumulator value.
+.accum ( ( Stream a ) b ( a b -- b ) -- ( Now ( Behavior b ) ) ) [
+  accumFrom sample
+] ::
+
+.scanning ( Num ( Stream a ) b ( a b -- b ) -- ( Stream b ) ) [
+  [ [ swap fromTime ] dip ] dip
+  scanStream
+] ::
+
+'' Behavior that, from the sampled moment, folds stream occurrences into a stream of accumulated values.
+.scanFrom ( ( Stream a ) b ( a b -- b ) -- ( Behavior ( Stream b ) ) ) [
+  [ scanning ] cons cons cons fromFunction
+] ::
+
+'' Creates a stream emitting each accumulated value produced by folding the input stream.
+.scan ( ( Stream a ) b ( a b -- b ) -- ( Now ( Stream b ) ) ) [
+  scanFrom sample
+] ::
+"scanned" < < 1 1 Occurrence 2 2 Occurrence > > [
+  < 1 1 Occurrence 2 1 Occurrence > streamFrom
+  0 [ add ] scan 0 runAt occurrences
+] ??
+
+'' Behavior that, from the sampled moment, switches to each new behavior emitted by the stream.
+.switcherFrom ( ( Behavior a ) ( Stream ( Behavior a ) ) -- ( Behavior ( Behavior a ) ) ) [
+  swap stepperFrom [ join ] map
+] ::
+
+'' Creates a behavior starting with an initial behavior and switching whenever the stream emits a new one.
+.switcher ( ( Behavior a ) ( Stream ( Behavior a ) ) -- ( Now ( Behavior a ) ) ) [
+  switcherFrom sample
+] ::
+
+'' Behavior that, from the sampled moment, toggles true on the first stream and false on the second.
+.toggleFrom ( ( Stream Unit ) ( Stream Unit ) Bool -- ( Behavior ( Behavior Bool ) ) ) [
+  rot [ drop truth ] map
+  rot [ drop falsity ] map
+  concat
+  swap stepperFrom
+] ::
+
+'' Creates a boolean behavior set to true by the first stream and false by the second, starting at the initial value.
+.toggle ( ( Stream Unit ) ( Stream Unit ) Bool -- ( Now ( Behavior Bool ) ) ) [
+  toggleFrom sample
+] ::
+
+' stepper keeps the seed until the first occurrence.
+' Two samples of one accumFrom count separate stretches.
+.tally ( Num Num ( Ref Num ) -- Num ) [
+  [ inc ] modify_ add
+] ::
+
+.counting ( ( Ref Num ) -- ( Behavior Num ) ) [
+  < 1 1 Occurrence 2 1 Occurrence > streamFrom
+  0 rot [ tally ] cons
+  accumFrom sample 0 runAt
+] ::
+
+"heldSeed" < 0 > [
+  < 2 10 Occurrence > streamFrom
+  0 stepper 0 runAt 1 sampleAt
+] ?
+
+"heldLast" < 40 > [
+  < 2 10 Occurrence 5 40 Occurrence > streamFrom
+  0 stepper 0 runAt 5 sampleAt
+] ?
+
+"countLate" < 2 > [
+  < 1 1 Occurrence 2 1 Occurrence 3 1 Occurrence > streamFrom
+  0 [ add ] accumFrom sample 2 runAt 3 sampleAt
+] ?
+
+"countedForward" < 2 > [
+  0 newRef
+  dup counting
+  dup 1 sampleAt drop
+  2 sampleAt drop
+  read
+] ?
+
+"countedTwice" < 2 > [
+  0 newRef
+  dup counting
+  dup 2 sampleAt drop
+  2 sampleAt drop
+  read
+] ?
+
+"countedBack" < 1 > [
+  < 1 1 Occurrence 2 1 Occurrence > streamFrom
+  0 [ add ] accumFrom sample 0 runAt
+  dup 2 sampleAt drop
+  1 sampleAt
+] ?
+
+"countedSpan" < 2 > [
+  < 1 1 Occurrence 2 1 Occurrence 3 1 Occurrence > streamFrom
+  0 [ add ] accumFrom sample 2 runAt
+  dup 2 sampleAt drop
+  3 sampleAt
+] ?
+
+"heldBoth" < 40 > [
+  < 2 10 Occurrence 5 40 Occurrence > streamFrom
+  0 stepper 0 runAt
+  dup 4 sampleAt drop
+  5 sampleAt
+] ?
+
+"heldEarlier" < 10 > [
+  < 2 10 Occurrence 5 40 Occurrence > streamFrom
+  0 stepper 0 runAt
+  dup 5 sampleAt drop
+  4 sampleAt
+] ?

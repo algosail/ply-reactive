@@ -1,0 +1,119 @@
+'' Switch a behavior when a future occurs, and wait until a boolean becomes true.
+
+( switchTo, stepTo, gateFrom, gate, snapshotAt, freezeAtFrom, freezeAt ) @
+
+"@plylang/prelude" ( map, of, gt ) ~
+"@plylang/maybe" ( Maybe, Just, Nothing ) ~
+"@plylang/arrays" ( find ) ~
+"Behavior" ( Behavior, BehaviorKind, Continuous, Constant, Discrete, sampleAt, behaviorKind, fromFunction ) ~
+"Future" ( Future, FutureState, Resolved, Pending, NeverState, futureState, futureAt, neverFuture ) ~
+"Hold" ( stepper ) ~
+"Now" ( Now, sample, runAt ) ~
+"Occurrence" ( Occurrence ) ~
+"Stream" ( Stream, fromTime, occurrences, streamFrom ) ~
+
+.picked ( Num ( Behavior a ) Num ( Behavior a ) -- a ) [
+  [ swap ] dip
+  [ over gt ] dip2
+  rot
+  [ drop ] [ nip ] if
+  swap sampleAt
+] ::
+
+.switched ( Num ( Behavior a ) ( FutureState ( Behavior a ) ) -- a ) [
+  _ _ Resolved -> nip Resolved>> swap sampleAt,
+  _ _ NeverState -> drop swap sampleAt,
+  _ _ Pending -> Pending>> Occurrence>> picked
+] ::
+
+.switchAt ( Num ( Behavior a ) ( Future ( Behavior a ) ) -- a ) [
+  futureState switched
+] ::
+
+'' Follows the initial behavior until the future resolves, then switches to the future's behavior.
+.switchTo ( ( Behavior a ) ( Future ( Behavior a ) ) -- ( Behavior a ) ) [
+  [ switchAt ] cons cons fromFunction
+] ::
+"switchTo before and after" < 1 2 > [
+  1 of 5 2 of futureAt switchTo
+  dup 3 sampleAt swap 5 sampleAt
+] ??
+
+'' Holds an initial constant value until the future resolves, then switches to the future's value.
+.stepTo ( a ( Future a ) -- ( Behavior a ) ) [
+  [ of ] dip [ of ] map switchTo
+] ::
+
+.asFuture ( ( Maybe ( Occurrence Bool ) ) -- ( Future Unit ) ) [
+  Nothing -> drop neverFuture,
+  Just -> Just>> time>> unit futureAt
+] ::
+
+.firstTrue ( Num ( Stream Bool ) -- ( Future Unit ) ) [
+  swap fromTime occurrences [ value>> ] find asFuture
+] ::
+
+.sought ( Num ( BehaviorKind Bool ) -- ( Future Unit ) ) [
+  _ Constant -> drop2 neverFuture,
+  _ Continuous -> drop2 "flow" throw,
+  _ Discrete -> Discrete>> firstTrue
+] ::
+
+.coming ( Num ( Behavior Bool ) -- ( Future Unit ) ) [
+  dup2 swap sampleAt
+  [ drop unit futureAt ]
+  [ behaviorKind sought ]
+  if
+] ::
+
+'' Behavior returning a future that resolves at the first moment at or after the sampled time when the boolean behavior is true.
+.gateFrom ( ( Behavior Bool ) -- ( Behavior ( Future Unit ) ) ) [
+  [ coming ] cons fromFunction
+] ::
+
+'' Returns a future that resolves at the first moment at or after now when the boolean behavior is true.
+.gate ( ( Behavior Bool ) -- ( Now ( Future Unit ) ) ) [
+  gateFrom sample
+] ::
+"gate true" < 4 unit Occurrence > [
+  < 2 false Occurrence 4 true Occurrence > streamFrom
+  false stepper 0 runAt
+  gate 0 runAt futureState
+  [ Pending -> Pending>>, _ -> drop 0 unit Occurrence ] call
+] ??
+
+.frozen ( Num ( Behavior a ) ( FutureState b ) -- ( Future a ) ) [
+  _ _ NeverState -> drop2 drop neverFuture,
+  _ _ Resolved -> drop swap sampleAt of,
+  _ _ Pending -> Pending>> time>> rot drop tuck sampleAt futureAt
+] ::
+
+.shotAt ( Num ( Behavior a ) ( Future b ) -- ( Future a ) ) [
+  futureState frozen
+] ::
+
+'' Behavior returning a future of the behavior's value sampled when the trigger future resolves.
+.snapshotAt ( ( Behavior a ) ( Future b ) -- ( Behavior ( Future a ) ) ) [
+  [ shotAt ] cons cons fromFunction
+] ::
+
+.freezeTo ( ( Behavior a ) ( Future a ) -- ( Behavior a ) ) [
+  [ of ] map switchTo
+] ::
+
+'' Behavior returning a behavior that follows the input until the trigger future resolves, then freezes at that value.
+.freezeAtFrom ( a b. ( Behavior a ) ( Future b ) -- ( Behavior ( Behavior a ) ) ) [
+  dupd snapshotAt swap [ swap freezeTo ] cons map
+] ::
+
+'' Follows a behavior until the trigger future resolves, then freezes at its value at that moment.
+.freezeAt ( a b. ( Behavior a ) ( Future b ) -- ( Now ( Behavior a ) ) ) [
+  freezeAtFrom sample
+] ::
+"freezeAt" < 10 10 > [
+  < 2 10 Occurrence 8 99 Occurrence > streamFrom
+  0 stepper 0 runAt
+  5 unit futureAt
+  freezeAt 0 runAt
+  dup 3 sampleAt swap 9 sampleAt
+] ??

@@ -1,0 +1,197 @@
+'' Virtual time. delay, throttle, and debounce move occurrences on these clocks.
+
+( time, measureTimeFrom, measureTime, integrateFrom, integrate,
+  delay, throttle, debounce ) @
+
+"@plylang/prelude" (
+  and, of, map, filter, fold, add, sub, mul, gt, lte, gte
+) ~
+"@plylang/maybe" ( Maybe, Just, Nothing ) ~
+"@plylang/arrays/Array/ST" ( STArray, new, push, unsafeFreeze ) ~
+"Behavior" ( Behavior, BehaviorKind, Continuous, Constant, Discrete, sampleAt, behaviorKind, fromFunction ) ~
+"Hold" ( stepper ) ~
+"Now" ( Now, sample, runAt ) ~
+"Occurrence" ( Occurrence ) ~
+"Stream" ( Stream, Fixed, occurrences, streamFrom ) ~
+
+'' Continuous behavior whose value at every moment is the moment's timestamp.
+.time ( -- ( Behavior Num ) ) [
+  [ ] fromFunction
+] ::
+
+.measureAt ( Num -- ( Behavior Num ) ) [
+  [ sub ] cons fromFunction
+] ::
+
+'' Behavior returning a behavior that measures elapsed virtual time since the sampled moment.
+.measureTimeFrom ( -- ( Behavior ( Behavior Num ) ) ) [
+  [ measureAt ] fromFunction
+] ::
+
+'' Returns a behavior measuring elapsed virtual time since the current moment.
+.measureTime ( -- ( Now ( Behavior Num ) ) ) [
+  measureTimeFrom sample
+] ::
+
+.inside ( ( Occurrence Num ) Num Num -- Bool ) [
+  rot time>>
+  dup [ swap lte ] dip
+  rot gt and
+] ::
+
+.Area (
+  Area
+    .acc Num
+    .rate Num
+    .from Num
+) ;
+
+.grow ( Area ( Occurrence Num ) -- Area ) [
+  [ Area>> ] dip Occurrence>>
+  [ tuck swap sub rot mul rot add swap ] dip
+  swap Area
+] ::
+
+.tail ( Area Num -- Num ) [
+  [ Area>> ] dip swap sub mul add
+] ::
+
+.pieces ( Num Num Num ( Stream Num ) -- Num ) [
+  occurrences
+  [ [ dup2 swap [ inside ] cons cons ] dip ] dip
+  [ swap ] dip swap filter
+  [ [ 0 swap ] dip swap Area ] dip
+  swap [ grow ] fold
+  swap tail
+] ::
+
+.pieceKind ( Num Num ( Behavior Num ) ( BehaviorKind Num ) -- Num ) [
+  _ _ _ Constant -> drop over sampleAt [ sub ] dip mul,
+  _ _ _ Continuous -> drop2 drop2 "flow" throw,
+  _ _ _ Discrete -> Discrete>> [ over sampleAt ] dip pieces
+] ::
+
+.piece ( Num Num ( Behavior Num ) -- Num ) [
+  dup behaviorKind pieceKind
+] ::
+
+.integrated ( Num ( Behavior Num ) -- ( Behavior Num ) ) [
+  [ piece ] cons cons fromFunction
+] ::
+
+'' Behavior returning the piecewise-constant integral of a behavior starting from the sampled moment.
+.integrateFrom ( ( Behavior Num ) -- ( Behavior ( Behavior Num ) ) ) [
+  [ integrated ] cons fromFunction
+] ::
+
+'' Integrates a constant or discrete numeric behavior over virtual time starting from now; throws on Continuous.
+.integrate ( ( Behavior Num ) -- ( Now ( Behavior Num ) ) ) [
+  integrateFrom sample
+] ::
+"integrated constant" < 24 > [
+  3 of integrate 2 runAt 10 sampleAt
+] ??
+"integrated discrete" < 29 > [
+  < 5 4 Occurrence > streamFrom
+  3 stepper 0 runAt
+  integrate 2 runAt
+  10 sampleAt
+] ??
+
+.shiftHit ( ( Occurrence a ) Num -- ( Occurrence a ) ) [
+  [ Occurrence>> swap ] dip add swap Occurrence
+] ::
+
+.delayLater ( ( Stream a ) Num -- ( Array ( Occurrence a ) ) ) [
+  [ occurrences ] dip [ shiftHit ] cons map
+] ::
+
+'' Shifts every occurrence in a stream forward by the given duration on the virtual clock.
+.delay ( ( Stream a ) Num -- ( Now ( Stream a ) ) ) [
+  [ delayLater ] cons cons Fixed of
+] ::
+"later" < < 11 "a" Occurrence 14 "b" Occurrence > > [
+  < 1 "a" Occurrence 4 "b" Occurrence > streamFrom
+  10 delay 0 runAt occurrences
+] ??
+
+.Gate ( a.
+  Gate
+    .acc ( STArray ( Occurrence a ) )
+    .next Num
+    .fresh Bool
+) ;
+
+.admitHit ( ( STArray ( Occurrence a ) ) ( Occurrence a ) Num -- ( Gate a ) ) [
+  over time>> add
+  [ push ] dip
+  false Gate
+] ::
+
+.canAdmit ( ( Gate a ) ( Occurrence a ) -- Bool ) [
+  over fresh>>
+  [ drop2 true ]
+  [ time>> swap next>> gte ]
+  if
+] ::
+
+.admit ( ( Gate a ) ( Occurrence a ) Num -- ( Gate a ) ) [
+  [ dup2 canAdmit ] dip swap
+  [ [ acc>> ] dip2 admitHit ]
+  [ drop2 ]
+  if
+] ::
+
+.throttleLater ( ( Stream a ) Num -- ( Array ( Occurrence a ) ) ) [
+  [ occurrences new 0 true Gate ] dip
+  [ admit ] cons fold acc>> unsafeFreeze
+] ::
+
+'' Emits an occurrence and suppresses subsequent ones until the given cooldown duration has elapsed.
+.throttle ( ( Stream a ) Num -- ( Now ( Stream a ) ) ) [
+  [ throttleLater ] cons cons Fixed of
+] ::
+"throttled" < < 1 "a" Occurrence 11 "c" Occurrence > > [
+  < 1 "a" Occurrence 5 "b" Occurrence 11 "c" Occurrence > streamFrom
+  10 throttle 0 runAt occurrences
+] ??
+
+.Pend ( a.
+  Pend
+    .acc ( STArray ( Occurrence a ) )
+    .pending ( Maybe ( Occurrence a ) )
+) ;
+
+.considerDue ( ( STArray ( Occurrence a ) ) ( Occurrence a ) ( Occurrence a ) Num -- ( Pend a ) ) [
+  [ dup2 [ time>> ] bia lte ] dip swap
+  [ [ push ] dip2 ]
+  [ [ drop ] dip2 ]
+  if
+  shiftHit Just Pend
+] ::
+
+.consider ( ( Pend a ) ( Occurrence a ) Num -- ( Pend a ) ) [
+  [ Pend>> ] dip2
+  [ Nothing _ _ -> [ drop ] dip2 shiftHit Just Pend,
+    Just _ _ -> [ Just>> ] dip2 considerDue ] call
+] ::
+
+.finishPend ( ( Pend a ) -- ( Array ( Occurrence a ) ) ) [
+  Pend>>
+  [ Nothing -> drop unsafeFreeze,
+    Just -> Just>> push unsafeFreeze ] call
+] ::
+
+.debounceLater ( ( Stream a ) Num -- ( Array ( Occurrence a ) ) ) [
+  [ occurrences new Nothing Pend ] dip
+  [ consider ] cons fold finishPend
+] ::
+
+'' Emits an occurrence after the given quiet duration with no newer occurrence arriving.
+.debounce ( ( Stream a ) Num -- ( Now ( Stream a ) ) ) [
+  [ debounceLater ] cons cons Fixed of
+] ::
+"debounced" < < 14 "b" Occurrence 30 "c" Occurrence > > [
+  < 1 "a" Occurrence 4 "b" Occurrence 20 "c" Occurrence > streamFrom
+  10 debounce 0 runAt occurrences
+] ??

@@ -1,0 +1,18 @@
+'' Wall time. time reads the virtual clock. wallTime reads the host clock.
+
+( wallTime ) @
+
+"@plylang/prelude" ( gte ) ~
+"Behavior" ( Behavior, fromFunction, sampleAt ) ~
+
+.now ( -- Num ) **
+
+'' Continuous behavior that reads the host wall-clock time whenever sampled.
+.wallTime ( -- ( Behavior Num ) ) [
+  [ drop now ] fromFunction
+] ::
+
+' wallTime reads the host clock when the behavior is sampled.
+"fresh" < true > [
+  wallTime 0 sampleAt 0 gte
+] ??

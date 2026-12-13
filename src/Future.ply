@@ -1,0 +1,209 @@
+'' One occurrence. Resolved has already happened. NeverState never does.
+
+( Future, Coming, FutureState, Resolved, Pending, NeverState,
+  futureState, neverFuture, futureAt, openFuture, sealFuture ) @
+
+"@plylang/prelude" (
+  Semigroup, Monoid, Functor, Apply, Applicative, Chain, Monad,
+  map, ap, join, concat, gt, max, add
+) ~
+"@plylang/effect" ( ensure ) ~
+"@plylang/refs" ( Ref, new, read, write ) ~
+"Occurrence" ( Occurrence ) ~
+
+'' Resolution state of a future: Resolved, Pending at an occurrence, or NeverState.
+.FutureState ( a.
+  Resolved a
+  | Pending ( Occurrence a )
+  | NeverState
+) ;
+
+.SlotState ( a.
+  Unopened
+  | Resolving
+  | Bound ( Future a )
+) ;
+
+'' A value occurring at most once, computed lazily or forward-declared via an open hole.
+.Future ( a.
+  Coming ( -- ( FutureState a ) )
+  | Open ( Ref ( SlotState a ) )
+) ;
+
+'' Creates a pending future that occurs at the given moment with the given value.
+.futureAt ( Num a -- ( Future a ) ) [
+  Occurrence Pending quote Coming
+] ::
+
+.ofFuture ( a -- ( Future a ) ) [
+  Resolved quote Coming
+] ::
+
+'' Creates a future that never occurs.
+.neverFuture ( -- ( Future a ) ) [
+  [ NeverState ] Coming
+] ::
+
+.readSlot ( ( Ref ( SlotState a ) ) ( Future a ) -- ( FutureState a ) ) [
+  over Resolving write
+  dup [ futureState ] cons
+  [ [ Bound write ] cons cons ] dip
+  swap ensure
+] ::
+
+.takeSlot ( ( Ref ( SlotState a ) ) ( SlotState a ) -- ( FutureState a ) ) [
+  _ Bound -> Bound>> readSlot,
+  _ _ -> drop2 "open" throw
+] ::
+
+'' Evaluates and returns the current state of a future.
+.futureState ( ( Future a ) -- ( FutureState a ) ) [
+  Coming -> Coming>> call,
+  Open -> Open>> dup read takeSlot
+] ::
+
+'' Creates an unsealed forward-reference hole for a future.
+.openFuture ( -- ( Future a ) ) [
+  Unopened new Open
+] ::
+
+.bindFuture ( ( Ref ( SlotState a ) ) ( Future a ) ( SlotState a ) -- ) [
+  _ _ Unopened -> drop Bound write,
+  _ _ _ -> drop2 drop "seal" throw drop
+] ::
+
+'' Seals an open future hole with its concrete future; throws if already sealed.
+.sealFuture ( ( Future a ) ( Future a ) -- ) [
+  Open _ -> [ Open>> ] dip over read bindFuture,
+  _ _ -> drop2 "seal" throw drop
+] ::
+
+.mapPending ( ( Occurrence a ) ( a -- b ) -- ( FutureState b ) ) [
+  [ Occurrence>> ] dip call Occurrence Pending
+] ::
+
+.mapState ( ( FutureState a ) ( a -- b ) -- ( FutureState b ) ) [
+  Resolved _ -> [ Resolved>> ] dip call Resolved,
+  Pending _ -> [ Pending>> ] dip mapPending,
+  NeverState _ -> drop2 NeverState
+] ::
+
+.mapLater ( ( Future a ) ( a -- b ) -- ( FutureState b ) ) [
+  [ futureState ] dip mapState
+] ::
+
+.mapFuture ( ( Future a ) ( a -- b ) -- ( Future b ) ) [
+  [ mapLater ] cons cons Coming
+] ::
+
+.sooner ( ( FutureState a ) ( FutureState a ) -- ( FutureState a ) ) [
+  NeverState _ -> nip,
+  _ NeverState -> drop,
+  Resolved _ -> drop,
+  _ Resolved -> nip,
+  Pending Pending -> dup2 [ Pending>> time>> ] bia gt [ nip ] [ drop ] if
+] ::
+
+.combineLater ( ( Future a ) ( Future a ) -- ( FutureState a ) ) [
+  [ futureState ] bia sooner
+] ::
+
+.combineFuture ( ( Future a ) ( Future a ) -- ( Future a ) ) [
+  [ combineLater ] cons cons Coming
+] ::
+
+.callPending ( ( Occurrence ( a -- b ) ) a -- ( FutureState b ) ) [
+  [ Occurrence>> ] dip swap call Occurrence Pending
+] ::
+
+.callResolved ( ( Occurrence a ) ( a -- b ) -- ( FutureState b ) ) [
+  [ Occurrence>> ] dip call Occurrence Pending
+] ::
+
+.bothPending ( ( Occurrence a ) ( Occurrence ( a -- b ) ) -- ( FutureState b ) ) [
+  [ Occurrence>> ] dip Occurrence>> [ swap ] dip call [ max ] dip Occurrence Pending
+] ::
+
+.appliedState ( ( FutureState a ) ( FutureState ( a -- b ) ) -- ( FutureState b ) ) [
+  NeverState _ -> drop2 NeverState,
+  _ NeverState -> drop2 NeverState,
+  Resolved Resolved -> [ Resolved>> ] [ Resolved>> ] bis call Resolved,
+  Resolved Pending -> [ Resolved>> ] [ Pending>> ] bis swap callPending,
+  Pending Resolved -> [ Pending>> ] [ Resolved>> ] bis callResolved,
+  Pending Pending -> [ Pending>> ] [ Pending>> ] bis bothPending
+] ::
+
+.applyLater ( ( Future a ) ( Future ( a -- b ) ) -- ( FutureState b ) ) [
+  [ futureState ] [ futureState ] bis appliedState
+] ::
+
+.applyFuture ( ( Future a ) ( Future ( a -- b ) ) -- ( Future b ) ) [
+  [ applyLater ] cons cons Coming
+] ::
+
+.joinedState ( Num ( FutureState a ) -- ( FutureState a ) ) [
+  _ NeverState -> drop2 NeverState,
+  _ Resolved -> Resolved>> Occurrence Pending,
+  _ Pending -> Pending>> Occurrence>> [ max ] dip Occurrence Pending
+] ::
+
+.joinState ( ( FutureState ( Future a ) ) -- ( FutureState a ) ) [
+  NeverState -> drop NeverState,
+  Resolved -> Resolved>> futureState,
+  Pending -> Pending>> Occurrence>> futureState joinedState
+] ::
+
+.joinLater ( ( Future ( Future a ) ) -- ( FutureState a ) ) [
+  futureState joinState
+] ::
+
+.joinFuture ( ( Future ( Future a ) ) -- ( Future a ) ) [
+  [ joinLater ] cons Coming
+] ::
+
+( Functor Future ) [
+  .map mapFuture
+] #
+
+( Apply Future ) [
+  .ap applyFuture
+] #
+
+( Applicative Future ) [
+  .of ofFuture
+] #
+
+( Chain Future ) [
+  .chain [ map joinFuture ]
+] #
+
+( Monad Future ) #
+
+( Semigroup, Monoid ( Future a ) ) [
+  .concat combineFuture
+  .empty neverFuture
+] #
+
+"future map" < 10 > [
+  3 5 futureAt [ dup add ] map futureState
+  [ Pending -> Pending>> value>>, _ -> drop 0 ] call
+] ?
+
+"future ap" < 5 7 Occurrence > [
+  2 3 futureAt
+  5 [ 4 add ] futureAt
+  ap futureState
+  [ Pending -> Pending>>, _ -> drop 0 0 Occurrence ] call
+] ?
+
+"future sooner" < 2 "b" Occurrence > [
+  5 "a" futureAt
+  2 "b" futureAt
+  concat futureState
+  [ Pending -> Pending>>, _ -> drop 0 "" Occurrence ] call
+] ?
+
+"future join" < 6 "ok" Occurrence > [
+  6 3 "ok" futureAt futureAt join futureState
+  [ Pending -> Pending>>, _ -> drop 0 "" Occurrence ] call
+] ?

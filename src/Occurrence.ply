@@ -1,0 +1,30 @@
+'' One occurrence: a moment and a value.
+
+( Occurrence, equalOccurrence, showOccurrence ) @
+
+"@plylang/prelude" ( Setoid, Show, equal, show, and, concat ) ~
+
+'' The moment is below the value.
+.Occurrence ( a. Occurrence .time Num .value a ) ;
+
+'' Checks whether two occurrences have equal timestamps and equal values.
+.equalOccurrence ( Setoid a => ( Occurrence a ) ( Occurrence a ) -- Bool ) [
+  dup2 [ time>> ] bia equal [ [ value>> ] bia equal ] dip and
+] ::
+
+'' Formats an occurrence as "<time> <value>".
+.showOccurrence ( Show a => ( Occurrence a ) -- Str ) [
+  [ time>> show " " concat ] [ value>> show ] bi concat
+] ::
+
+( Setoid a => Setoid ( Occurrence a ) ) [
+  .equal equalOccurrence
+] #
+
+( Show a => Show ( Occurrence a ) ) [
+  .show showOccurrence
+] #
+
+"equal same" < true > [ 2 "a" Occurrence 2 "a" Occurrence equal ] ?
+"equal diff" < false > [ 2 "a" Occurrence 3 "a" Occurrence equal ] ?
+"show" < "2 7" > [ 2 7 Occurrence show ] ?

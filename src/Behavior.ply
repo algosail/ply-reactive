@@ -1,0 +1,317 @@
+'' A behavior is a value at every moment. Constant never changes. Discrete changes with a stream.
+'' Continuous is read by pulling. changes throws on Continuous.
+
+( Behavior, Known, BehaviorKind, Constant, Discrete, Continuous,
+  sampleAt, behaviorKind, changes, fromFunction, constant, behavior,
+  openBehavior, sealBehavior ) @
+
+"@plylang/prelude" (
+  Functor, Apply, Applicative, Chain, Monad,
+  map, ap, of, join, lift2, concat, and, add, inc
+) ~
+"@plylang/effect" ( Effect, ensure ) ~
+"@plylang/refs" ( Ref, new, read, write ) ~
+"Occurrence" ( Occurrence ) ~
+"Stream" ( Stream, Fixed, LiveStream, emptyStream, occurrences, moments, listenAt ) ~
+
+'' Classifies how a behavior changes over time: never, with a stream, or continuously.
+.BehaviorKind ( a.
+  Constant
+  | Discrete ( Stream a )
+  | Continuous
+) ;
+
+.SlotState ( a.
+  Unopened
+  | Resolving
+  | Bound ( Behavior a )
+) ;
+
+'' Later waits until an open hole is sealed. Asking for the kind runs it.
+.Behavior ( a.
+  Known
+    .at ( Num -- a )
+    .kind ( BehaviorKind a )
+  | Later
+      .laterAt ( Num -- a )
+      .laterKind ( -- ( BehaviorKind a ) )
+  | Open ( Ref ( SlotState a ) )
+) ;
+
+'' Builds a behavior from a sampling function and its kind.
+.behavior ( ( Num -- a ) ( BehaviorKind a ) -- ( Behavior a ) ) [
+  Known
+] ::
+
+'' Creates a constant behavior that always yields the given value.
+.constant ( a -- ( Behavior a ) ) [
+  [ nip ] cons Constant Known
+] ::
+
+.readAt ( ( Behavior a ) -- ( Num -- a ) ) [
+  Known -> Known>> drop,
+  Later -> Later>> drop,
+  Open -> Open>> [ timeOf ] cons
+] ::
+
+'' Samples a behavior at the given moment.
+.sampleAt ( ( Behavior a ) Num -- a ) [
+  swap readAt call
+] ::
+
+.timeOf ( Num ( Ref ( SlotState a ) ) -- a ) [
+  swap over read swap enter
+] ::
+
+.readBound ( ( Ref ( SlotState a ) ) ( Behavior a ) Num -- a ) [
+  [ over Resolving write ] dip
+  over swap [ sampleAt ] cons cons
+  [ [ Bound write ] cons cons ] dip
+  swap ensure
+] ::
+
+.enter ( ( Ref ( SlotState a ) ) ( SlotState a ) Num -- a ) [
+  _ Bound _ -> [ Bound>> ] dip readBound,
+  _ _ _ -> drop2 drop "open" throw
+] ::
+
+.kindBound ( ( Ref ( SlotState a ) ) ( Behavior a ) -- ( BehaviorKind a ) ) [
+  over Resolving write
+  dup [ behaviorKind ] cons
+  [ [ Bound write ] cons cons ] dip
+  swap ensure
+] ::
+
+.kindSlot ( ( Ref ( SlotState a ) ) ( SlotState a ) -- ( BehaviorKind a ) ) [
+  _ Bound -> Bound>> kindBound,
+  _ _ -> drop2 "open" throw
+] ::
+
+'' Returns the kind of a behavior (Constant, Discrete, or Continuous).
+.behaviorKind ( ( Behavior a ) -- ( BehaviorKind a ) ) [
+  Known -> Known>> nip,
+  Later -> Later>> nip call,
+  Open -> Open>> dup read kindSlot
+] ::
+
+'' Creates an unsealed forward-reference hole for a behavior.
+.openBehavior ( -- ( Behavior a ) ) [
+  Unopened new Open
+] ::
+
+.bindBehavior ( ( Ref ( SlotState a ) ) ( Behavior a ) ( SlotState a ) -- ) [
+  _ _ Unopened -> drop Bound write,
+  _ _ _ -> drop2 drop "seal" throw drop
+] ::
+
+'' Seals an open behavior hole with its concrete behavior; throws if already sealed.
+.sealBehavior ( ( Behavior a ) ( Behavior a ) -- ) [
+  Open _ -> [ Open>> ] dip over read bindBehavior,
+  _ _ -> drop2 "seal" throw drop
+] ::
+
+.mapKind ( ( BehaviorKind a ) ( a -- b ) -- ( BehaviorKind b ) ) [
+  Constant _ -> drop2 Constant,
+  Continuous _ -> drop2 Continuous,
+  Discrete _ -> [ Discrete>> ] dip map Discrete
+] ::
+
+.mappedValue ( Num ( Behavior a ) ( a -- b ) -- b ) [
+  unrot swap sampleAt swap call
+] ::
+
+.kindMapped ( ( Behavior a ) ( a -- b ) -- ( BehaviorKind b ) ) [
+  [ behaviorKind ] dip mapKind
+] ::
+
+.slotReady ( ( SlotState a ) -- Bool ) [
+  Bound -> drop true,
+  _ -> drop false
+] ::
+
+.kindReady ( ( Behavior a ) -- Bool ) [
+  Open -> Open>> read slotReady,
+  Later -> drop false,
+  Known -> drop true
+] ::
+
+.mapNow ( ( Behavior a ) ( a -- b ) -- ( Behavior b ) ) [
+  dup2 [ mappedValue ] cons cons
+  unrot kindMapped
+  Known
+] ::
+
+.mapLater ( ( Behavior a ) ( a -- b ) -- ( Behavior b ) ) [
+  dup2 [ mappedValue ] cons cons
+  unrot [ kindMapped ] cons cons
+  Later
+] ::
+
+.mapBehavior ( ( Behavior a ) ( a -- b ) -- ( Behavior b ) ) [
+  over kindReady
+  [ mapNow ]
+  [ mapLater ]
+  if
+] ::
+
+.applied ( Num ( Behavior a ) ( Behavior ( a -- b ) ) -- b ) [
+  [ swap tuck sampleAt ] dip
+  rot sampleAt
+  call
+] ::
+
+.times ( ( BehaviorKind a ) -- ( Stream Num ) ) [
+  Discrete -> Discrete>> moments,
+  _ -> drop emptyStream
+] ::
+
+.atOcc ( ( Occurrence Num ) ( Num -- a ) -- ( Occurrence a ) ) [
+  [ time>> dup ] dip call Occurrence
+] ::
+
+.pointedLater ( ( Stream Num ) ( Num -- a ) -- ( Array ( Occurrence a ) ) ) [
+  [ occurrences ] dip [ atOcc ] cons map
+] ::
+
+.pointed ( ( Stream Num ) ( Num -- a ) -- ( Stream a ) ) [
+  [ pointedLater ] cons cons Fixed
+] ::
+
+.mixed ( ( BehaviorKind a ) ( BehaviorKind c ) ( Num -- b ) -- ( BehaviorKind b ) ) [
+  Continuous _ _ -> drop2 drop Continuous,
+  _ Continuous _ -> drop2 drop Continuous,
+  Constant Constant _ -> drop2 drop Constant,
+  _ _ _ -> [ [ times ] [ times ] bis concat ] dip pointed Discrete
+] ::
+
+.kindApply ( ( Behavior a ) ( Behavior ( a -- b ) ) -- ( BehaviorKind b ) ) [
+  dup2 [ applied ] cons cons
+  unrot [ behaviorKind ] [ behaviorKind ] bis
+  rot mixed
+] ::
+
+.bothReady ( ( Behavior a ) ( Behavior b ) -- Bool ) [
+  [ kindReady ] [ kindReady ] bis and
+] ::
+
+.applyNow ( ( Behavior a ) ( Behavior ( a -- b ) ) -- ( Behavior b ) ) [
+  dup2 [ applied ] cons cons
+  unrot kindApply
+  Known
+] ::
+
+.applyLater ( ( Behavior a ) ( Behavior ( a -- b ) ) -- ( Behavior b ) ) [
+  dup2 [ applied ] cons cons
+  unrot [ kindApply ] cons cons
+  Later
+] ::
+
+.applyBehavior ( ( Behavior a ) ( Behavior ( a -- b ) ) -- ( Behavior b ) ) [
+  dup2 bothReady
+  [ applyNow ]
+  [ applyLater ]
+  if
+] ::
+
+.kindStream ( ( BehaviorKind a ) -- ( Stream a ) ) [
+  Constant -> drop emptyStream,
+  Discrete -> Discrete>>,
+  Continuous -> drop "flow" throw
+] ::
+
+.changesLater ( ( Behavior a ) -- ( Array ( Occurrence a ) ) ) [
+  behaviorKind kindStream occurrences
+] ::
+
+.changesSubscribe ( ( a Num -- ( Effect Unit ) ) ( Behavior a ) -- ( Effect Unit ) ) [
+  behaviorKind kindStream listenAt
+] ::
+
+'' Returns the change stream of a behavior; empty for Constant, throws on Continuous.
+.changes ( ( Behavior a ) -- ( Stream a ) ) [
+  dup kindReady
+  [ behaviorKind kindStream ]
+  [ dup [ changesLater ] cons
+    swap [ changesSubscribe ] cons
+    LiveStream ]
+  if
+] ::
+
+'' Creates a continuous behavior defined by a function of time.
+.fromFunction ( ( Num -- a ) -- ( Behavior a ) ) [
+  Continuous Known
+] ::
+
+.atBoth ( Num ( Behavior ( Behavior a ) ) -- a ) [
+  over sampleAt swap sampleAt
+] ::
+
+.kindJoin ( ( BehaviorKind ( Behavior a ) ) ( Behavior ( Behavior a ) ) -- ( BehaviorKind a ) ) [
+  Constant _ -> nip 0 sampleAt behaviorKind,
+  _ _ -> drop2 Continuous
+] ::
+
+.joinKind ( ( Behavior ( Behavior a ) ) -- ( BehaviorKind a ) ) [
+  dup behaviorKind swap kindJoin
+] ::
+
+.joinNow ( ( Behavior ( Behavior a ) ) -- ( Behavior a ) ) [
+  dup [ atBoth ] cons
+  swap joinKind
+  Known
+] ::
+
+.joinLater ( ( Behavior ( Behavior a ) ) -- ( Behavior a ) ) [
+  dup [ atBoth ] cons
+  swap [ joinKind ] cons
+  Later
+] ::
+
+.joinBehavior ( ( Behavior ( Behavior a ) ) -- ( Behavior a ) ) [
+  dup kindReady
+  [ joinNow ]
+  [ joinLater ]
+  if
+] ::
+
+( Functor Behavior ) [
+  .map mapBehavior
+] #
+
+( Apply Behavior ) [
+  .ap applyBehavior
+] #
+
+( Applicative Behavior ) [
+  .of constant
+] #
+
+( Chain Behavior ) [
+  .chain [ map joinBehavior ]
+] #
+
+( Monad Behavior ) #
+
+' map reads the value. An open hole can be mapped before it is sealed.
+"mappedConstant" < 4 > [
+  3 constant
+  [ inc ] map
+  0 sampleAt
+] ?
+
+"mappedHole" < 4 > [
+  openBehavior
+  dup [ inc ] map
+  swap 3 constant sealBehavior
+  0 sampleAt
+] ?
+
+' lift2 adds two constant behaviors.
+"added" < 5 > [
+  2 of 3 of [ add ] lift2
+  0 sampleAt
+] ?
+
+"joined" < 9 > [
+  9 constant constant join 0 sampleAt
+] ?

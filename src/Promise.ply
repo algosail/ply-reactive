@@ -1,0 +1,41 @@
+'' A JS promise becomes one future. The host subscribes when the future is built.
+
+( JsPromise, fromPromise, unsafeValueOf ) @
+
+"@plylang/effect" ( Effect ) ~
+"@plylang/refs" ( Ref, new, read, write ) ~
+"Future" ( Future, FutureState, Resolved, Pending, NeverState, Coming, futureState ) ~
+"Now" ( clock ) ~
+"Occurrence" ( Occurrence ) ~
+
+'' Foreign JavaScript Promise type.
+.JsPromise ( a. ) *
+
+.listen ( ( JsPromise a ) ( a -- ( Effect Unit ) ) -- ) **
+
+.writeState ( a ( Ref ( FutureState a ) ) -- Unit ) [
+  [ clock swap Occurrence Pending ] dip
+  swap write unit
+] ::
+
+.store ( a ( Ref ( FutureState a ) ) -- ( Effect Unit ) ) [
+  [ writeState ] cons cons Effect
+] ::
+
+'' Converts a JavaScript Promise into a Future that resolves at the current clock time when settled.
+.fromPromise ( ( JsPromise a ) -- ( Future a ) ) [
+  NeverState new
+  dup [ read ] cons Coming
+  [ [ store ] cons listen ] dip
+] ::
+
+.taken ( ( FutureState a ) -- a ) [
+  Resolved -> Resolved>>,
+  Pending -> Pending>> value>>,
+  NeverState -> drop "absent" throw
+] ::
+
+'' Extracts the value of a resolved or pending future; throws if the future is NeverState.
+.unsafeValueOf ( ( Future a ) -- a ) [
+  futureState taken
+] ::

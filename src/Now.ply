@@ -1,0 +1,158 @@
+'' A computation at one moment. sample reads a behavior then. runNow runs it.
+
+( Now, clock, sample, runNow, runAt, runEffect, plan, nextOccurrenceFrom, nextOccurrence ) @
+
+"@plylang/prelude" ( Functor, Apply, Applicative, Chain, Monad, map, ap, of, join, add ) ~
+"@plylang/maybe" ( Maybe, Just, Nothing ) ~
+"@plylang/arrays" ( head ) ~
+"@plylang/effect" ( Effect, perform, ensure ) ~
+"Behavior" ( Behavior, fromFunction, sampleAt ) ~
+"Future" ( Future, FutureState, Resolved, Pending, NeverState, futureState, futureAt, neverFuture ) ~
+"Occurrence" ( Occurrence ) ~
+"Stream" ( Stream, fromTime, occurrences, streamFrom ) ~
+
+'' Current virtual clock time used by `runNow` and live push sinks.
+0 .clock ( Num ) :
+
+'' Computation evaluated at a single moment on the virtual clock.
+.Now ( a. Now ( Num -- a ) ) ==
+
+'' Runs a `Now` computation at the current `clock` time.
+.runNow ( ( Now a ) -- a ) [
+  clock swap Now>> call
+] ::
+
+.setClock ( Num -- ) [
+  .clock =
+] ::
+
+'' Runs a `Now` computation at the given time, restoring `clock` afterward.
+.runAt ( ( Now a ) Num -- a ) [
+  clock swap .clock =
+  swap [ runNow ] cons
+  swap [ setClock ] cons
+  ensure
+] ::
+"now runAt restores clock" < 0 > [
+  1 of 99 runAt drop clock
+] ??
+
+.atTime ( Num ( Behavior a ) -- a ) [
+  swap sampleAt
+] ::
+
+'' Samples a behavior at the current `Now` moment.
+.sample ( ( Behavior a ) -- ( Now a ) ) [
+  [ atTime ] cons Now
+] ::
+
+.ofNow ( a -- ( Now a ) ) [
+  [ nip ] cons Now
+] ::
+
+.ran ( Num ( Num -- a ) ( a -- b ) -- b ) [
+  unrot call swap call
+] ::
+
+.mapNow ( ( Now a ) ( a -- b ) -- ( Now b ) ) [
+  [ Now>> ] dip [ ran ] cons cons Now
+] ::
+
+.both ( Num ( Num -- a ) ( Num -- ( a -- b ) ) -- b ) [
+  [ over swap call ] dip
+  rot swap call
+  call
+] ::
+
+.applyNow ( ( Now a ) ( Now ( a -- b ) ) -- ( Now b ) ) [
+  [ Now>> ] [ Now>> ] bis [ both ] cons cons Now
+] ::
+
+.ranNow ( Num ( Num -- ( Now a ) ) -- a ) [
+  call runNow
+] ::
+
+.joinNow ( ( Now ( Now a ) ) -- ( Now a ) ) [
+  Now>> [ ranNow ] cons Now
+] ::
+
+( Functor Now ) [
+  .map mapNow
+] #
+
+( Apply Now ) [
+  .ap applyNow
+] #
+
+( Applicative Now ) [
+  .of ofNow
+] #
+
+( Chain Now ) [
+  .chain [ map joinNow ]
+] #
+
+( Monad Now ) #
+
+.performed ( Num ( Effect a ) -- a ) [
+  nip perform
+] ::
+
+'' Lifts an `Effect` into a `Now` computation.
+.runEffect ( ( Effect a ) -- ( Now a ) ) [
+  [ performed ] cons Now
+] ::
+"now runEffect" < 42 > [
+  [ 42 ] Effect runEffect 0 runAt
+] ??
+
+.plannedState ( ( FutureState ( Now a ) ) Num -- ( Future a ) ) [
+  NeverState _ -> drop2 neverFuture,
+  Resolved _ -> [ Resolved>> ] dip runAt of,
+  Pending _ -> drop Pending>> Occurrence>> over runAt futureAt
+] ::
+
+.planned ( Num ( Future ( Now a ) ) -- ( Future a ) ) [
+  futureState swap plannedState
+] ::
+
+'' Schedules a future `Now` computation to run at the moment the future resolves.
+.plan ( ( Future ( Now a ) ) -- ( Now ( Future a ) ) ) [
+  [ planned ] cons Now
+] ::
+"now plan" < 5 10 Occurrence > [
+  5 10 of futureAt plan 0 runAt futureState
+  [ Pending -> Pending>>, _ -> drop 0 0 Occurrence ] call
+] ??
+
+.stateOf ( ( Maybe ( Occurrence a ) ) -- ( Future a ) ) [
+  Nothing -> drop neverFuture,
+  Just -> Just>> Occurrence>> futureAt
+] ::
+
+.nextAt ( Num ( Stream a ) -- ( Future a ) ) [
+  swap fromTime occurrences head stateOf
+] ::
+
+'' Behavior returning a future of the first stream occurrence at or after the sampled moment.
+.nextOccurrenceFrom ( ( Stream a ) -- ( Behavior ( Future a ) ) ) [
+  [ nextAt ] cons fromFunction
+] ::
+
+'' Returns a future of the first stream occurrence at or after the current moment.
+.nextOccurrence ( ( Stream a ) -- ( Now ( Future a ) ) ) [
+  nextOccurrenceFrom sample
+] ::
+"now nextOccurrence" < 4 "b" Occurrence > [
+  < 1 "a" Occurrence 4 "b" Occurrence > streamFrom
+  nextOccurrence 2 runAt futureState
+  [ Pending -> Pending>>, _ -> drop 0 "" Occurrence ] call
+] ??
+
+"now ap" < 11 > [
+  4 of [ 7 add ] of ap 0 runAt
+] ?
+
+"now join" < 7 > [
+  7 of of join 0 runAt
+] ?

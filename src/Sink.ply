@@ -1,0 +1,302 @@
+'' A push from outside the graph. Building a sink does not read the clock.
+'' observe subscribes when its effect runs. A producer subscribes on the first read.
+'' The producer's cleanup runs when its last listener leaves.
+
+( StreamSink, BehaviorSink, streamSink, behaviorSink, observe, producerStream, producerBehavior ) @
+
+"@plylang/prelude" ( map, fold, equal, gt, inc, dec ) ~
+"@plylang/maybe" ( Maybe, Just, Nothing ) ~
+"@plylang/effect" ( Effect, perform, ensure ) ~
+"@plylang/refs" ( Ref, new, read, write, modify, modify_ ) ~
+"Behavior" ( Behavior, BehaviorKind, Constant, Discrete, Continuous, sampleAt, behaviorKind, constant, behavior ) ~
+"Now" ( clock ) ~
+"Occurrence" ( Occurrence ) ~
+"Sample" ( snapshot ) ~
+"Stream" (
+  Stream, Live, StreamStore, storeEvents, occurrences, insertOccurrence, LiveStream,
+  addListener, listenAt, openStream, sealStream
+) ~
+
+'' Pair of a live stream and a push function that records occurrences at explicit timestamps.
+.StreamSink ( a.
+  StreamSink
+    .stream ( Stream a )
+    .push ( a Num -- )
+) ;
+
+'' Pair of a discrete behavior and a push function that updates its value at the current clock time.
+.BehaviorSink ( a.
+  BehaviorSink
+    .behavior ( Behavior a )
+    .push ( a -- )
+) ;
+
+.notifyOne ( ( Maybe ( a Num -- ( Effect Unit ) ) ) ( Occurrence a ) -- Unit ) [
+  Just _ -> [ Just>> ] dip Occurrence>> swap rot call perform,
+  Nothing _ -> drop2 unit
+] ::
+
+.notifyAll ( ( Array ( Maybe ( a Num -- ( Effect Unit ) ) ) ) ( Occurrence a ) -- ) [
+  [ notifyOne ] cons map drop
+] ::
+
+.recordEvent ( ( StreamStore a ) ( Occurrence a ) -- ( StreamStore a ) ) [
+  [ StreamStore>> swap ] dip insertOccurrence swap StreamStore
+] ::
+
+'' Listeners run after the store is updated, so a listener reads the pushed value.
+.pushLive ( a Num ( Ref ( StreamStore a ) ) -- ) [
+  [ swap Occurrence ] dip
+  over [ recordEvent ] cons modify
+  listeners>> swap notifyAll
+] ::
+
+'' Creates a new imperative stream sink.
+.streamSink ( -- ( StreamSink a ) ) [
+  <> <> StreamStore new
+  dup Live
+  swap [ pushLive ] cons
+  StreamSink
+] ::
+"pushed" < < 2 4 Occurrence > > [
+  streamSink
+  dup push>> 4 2 rot call
+  stream>> occurrences
+] ??
+
+.lastAt ( a ( Occurrence a ) Num -- a ) [
+  over time>> swap gt
+  [ drop ]
+  [ nip value>> ]
+  if
+] ::
+
+.sinkValueAt ( Num a ( Stream a ) -- a ) [
+  occurrences swap rot [ lastAt ] cons fold
+] ::
+
+.pushBehavior ( a ( Ref ( StreamStore a ) ) -- ) [
+  swap clock rot pushLive
+] ::
+
+.buildBehaviorSink ( a ( Ref ( StreamStore a ) ) -- ( BehaviorSink a ) ) [
+  dup Live
+  rot over [ sinkValueAt ] cons cons
+  swap Discrete behavior
+  swap [ pushBehavior ] cons
+  BehaviorSink
+] ::
+
+'' Creates a new imperative behavior sink starting at the given initial value.
+.behaviorSink ( a -- ( BehaviorSink a ) ) [
+  <> <> StreamStore new buildBehaviorSink
+] ::
+"stepped" < 8 > [
+  1 behaviorSink
+  dup push>> 8 swap call
+  behavior>> 0 sampleAt
+] ??
+
+.bridge ( a Num ( a -- ( Effect Unit ) ) -- ( Effect Unit ) ) [
+  nip call
+] ::
+
+.attach ( ( a -- ( Effect Unit ) ) ( Stream a ) -- ( Effect Unit ) ) [
+  [ [ bridge ] cons ] dip listenAt
+] ::
+
+.follow ( ( BehaviorKind a ) ( Behavior a ) ( a -- ( Effect Unit ) ) -- ( Effect Unit ) ) [
+  Continuous _ _ -> drop2 drop "flow" throw,
+  Constant _ _ -> rot drop [ clock sampleAt ] dip call perform drop [ unit ] Effect,
+  Discrete _ _ ->
+    [ Discrete>> ] dip2
+    dup2 [ clock sampleAt ] dip call perform drop
+    nip swap attach
+] ::
+
+.watch ( ( Behavior a ) ( a -- ( Effect Unit ) ) -- ( Effect Unit ) ) [
+  swap dup behaviorKind swap rot follow
+] ::
+
+'' Effect that subscribes a callback to a behavior (invoking it immediately with the current value) and returns an unsubscribe effect.
+.observe ( ( Behavior a ) ( a -- ( Effect Unit ) ) -- ( Effect ( Effect Unit ) ) ) [
+  [ watch ] cons cons Effect
+] ::
+
+.Producer ( a.
+  Producer
+    .store ( Ref ( StreamStore a ) )
+    .started ( Ref Bool )
+    .cleanup ( Ref ( Effect Unit ) )
+    .count ( Ref Num )
+    .activate ( ( a Num -- ) -- ( Effect ( Effect Unit ) ) )
+) ;
+
+.boot ( ( Producer a ) -- ( Array ( Occurrence a ) ) ) [
+  dup started>> read
+  [ store>> storeEvents ]
+  [ dup started>> true write
+    dup [ store>> [ pushLive ] cons ] [ activate>> ] bi call perform
+    over cleanup>> swap write
+    store>> storeEvents ]
+  if
+] ::
+
+.leave ( ( Ref Bool ) ( Producer a ) -- ) [
+  over read
+  [ [ false write ] dip
+    dup count>> [ dec ] modify 0 equal
+    [ cleanup>> read perform drop ]
+    [ drop ]
+    if ]
+  [ drop2 ]
+  if
+] ::
+
+.runUnsub ( ( Effect Unit ) ( Ref Bool ) ( Producer a ) -- Unit ) [
+  [ [ perform ] cons ] dip2
+  [ leave ] cons cons
+  ensure
+] ::
+
+.addSubscriber ( ( a Num -- ( Effect Unit ) ) ( Producer a ) -- ( Effect Unit ) ) [
+  dup count>> [ inc ] modify_
+  swap over store>> addListener
+  swap true new swap
+  [ runUnsub ] cons cons cons Effect
+] ::
+
+'' Creates a live stream backed by an activator that starts on first read and cleans up when the last listener leaves.
+.producerStream ( ( ( a Num -- ) -- ( Effect ( Effect Unit ) ) ) -- ( Stream a ) ) [
+  [ <> <> StreamStore new
+    false new
+    [ unit ] Effect new
+    0 new ] dip
+  Producer
+  dup [ boot ] cons
+  swap [ addSubscriber ] cons
+  LiveStream
+] ::
+"fired" < < 0 4 Occurrence > > [
+  [ 4 0 rot call [ [ unit ] Effect ] Effect ]
+  producerStream occurrences
+] ??
+
+.nowPush ( a ( a Num -- ) -- ) [
+  swap clock rot call
+] ::
+
+.liftStart ( ( a Num -- ) ( ( a -- ) -- ( Effect ( Effect Unit ) ) ) -- ( Effect ( Effect Unit ) ) ) [
+  [ [ nowPush ] cons ] dip call
+] ::
+
+.heldBehavior ( a ( Stream a ) -- ( Behavior a ) ) [
+  tuck [ sinkValueAt ] cons cons swap Discrete behavior
+] ::
+
+'' Creates a discrete behavior backed by an initial value and a lazily activated producer.
+.producerBehavior ( a ( ( a -- ) -- ( Effect ( Effect Unit ) ) ) -- ( Behavior a ) ) [
+  [ liftStart ] cons producerStream heldBehavior
+] ::
+
+' push writes an occurrence. producerStream waits for the first read.
+' observe delivers the current value when its effect runs.
+.keepHit ( a Num ( Ref a ) -- ( Effect Unit ) ) [
+  nip swap write [ unit ] Effect
+] ::
+
+.recall ( Num ( Ref Num ) -- ( Effect Unit ) ) [
+  swap write [ unit ] Effect
+] ::
+
+.mute ( a -- ( Effect Unit ) ) [
+  drop [ unit ] Effect
+] ::
+
+' The activator writes 1. Each cleanup adds 1.
+.startedTest ( b ( Ref Num ) -- ( Effect ( Effect Unit ) ) ) [
+  nip dup 1 write
+  [ [ [ inc ] modify_ unit ] cons Effect ] cons Effect
+] ::
+
+"armed" < 0 > [
+  0 new dup
+  [ 1 write 4 0 rot call [ [ unit ] Effect ] Effect ] cons
+  producerStream drop read
+] ?
+
+"heard" < 9 > [
+  0 new dup
+  1 behaviorSink
+  swap over behavior>>
+  swap [ recall ] cons
+  observe perform drop
+  dup push>> 9 swap call
+  drop read
+] ?
+
+"noted" < 6 > [
+  0 new dup
+  6 constant
+  rot [ recall ] cons
+  observe perform perform drop
+  read
+] ?
+
+"stayed" < 1 > [
+  0 new dup [ startedTest ] cons
+  producerStream occurrences drop
+  read
+] ?
+
+"released" < 2 > [
+  0 new dup [ startedTest ] cons
+  0 swap producerBehavior
+  [ mute ] observe perform perform drop
+  read
+] ?
+
+' map delivers the pushed value to a listener.
+"mapped" < 5 > [
+  streamSink
+  dup stream>> [ inc ] map
+  0 new dup [ keepHit ] cons
+  rot listenAt drop
+  swap push>> 4 2 rot call
+  read
+] ?
+
+' A sealed hole follows the stream it was given.
+"followed" < 7 > [
+  7 constant
+  streamSink tuck stream>> snapshot
+  openStream swap dupd sealStream
+  0 new dup [ keepHit ] cons
+  rot listenAt drop
+  swap push>> unit 3 rot call
+  read
+] ?
+
+.pushAt ( ( StreamSink a ) a Num -- ) [
+  rot push>> call
+] ::
+
+' A stopped listener does not hear a later push.
+"stopped" < 1 > [
+  streamSink dup stream>>
+  0 new dup [ keepHit ] cons
+  rot listenAt
+  [ over 1 1 pushAt ] dip
+  perform drop
+  swap 9 2 pushAt
+  read
+] ?
+
+"oneLeft" < 1 > [
+  0 new dup [ startedTest ] cons
+  0 swap producerBehavior
+  dup [ mute ] observe perform
+  swap [ mute ] observe perform
+  perform drop drop
+  read
+] ?
