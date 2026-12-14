@@ -1,138 +1,140 @@
 '' Sample a behavior at each occurrence of a stream.
 
-( snapshot, snapshotWith, applyAt, filterAt, keepWhen, sampleLatest ) @
+.use "@plylang/prelude" map add gt ;
+.use "@plylang/maybe" Maybe Just Nothing ;
+.use "@plylang/arrays" mapMaybe ;
+.use "@plylang/effect" Effect ;
+.use "Behavior" Behavior sampleAt ;
+.use "Hold" stepper ;
+.use "Now" runAt ;
+.use "Occurrence" Occurrence ;
+.use "Stream" Stream Fixed LiveStream listenAt streamFrom occurrences ;
 
-"@plylang/prelude" ( map, add, gt ) ~
-"@plylang/maybe" ( Maybe, Just, Nothing ) ~
-"@plylang/arrays" ( mapMaybe ) ~
-"@plylang/effect" ( Effect ) ~
-"Behavior" ( Behavior, sampleAt ) ~
-"Hold" ( stepper ) ~
-"Now" ( runAt ) ~
-"Occurrence" ( Occurrence ) ~
-"Stream" ( Stream, Fixed, LiveStream, listenAt, streamFrom, occurrences ) ~
-
-.shot ( ( Occurrence a ) ( Behavior b ) -- ( Occurrence b ) ) [
+.def shot ( ( Occurrence a ) ( Behavior b ) -- ( Occurrence b ) )
   [ time>> dup ] dip swap sampleAt Occurrence
-] ::
+;
 
-.snapLater ( ( Behavior b ) ( Stream a ) -- ( Array ( Occurrence b ) ) ) [
+.def snapLater ( ( Behavior b ) ( Stream a ) -- ( Array ( Occurrence b ) ) )
   occurrences swap [ shot ] cons map
-] ::
+;
 
-.snapListener ( a Num ( Behavior b ) ( b Num -- ( Effect Unit ) ) -- ( Effect Unit ) ) [
+.def snapListener ( a Num ( Behavior b ) ( b Num -- ( Effect Unit ) ) -- ( Effect Unit ) )
   [ [ nip ] dip over sampleAt swap ] dip call
-] ::
+;
 
-.snapSubscribe ( ( b Num -- ( Effect Unit ) ) ( Behavior b ) ( Stream a ) -- ( Effect Unit ) ) [
+.def snapSubscribe ( ( b Num -- ( Effect Unit ) ) ( Behavior b ) ( Stream a ) -- ( Effect Unit ) )
   unrot swap [ snapListener ] cons cons swap listenAt
-] ::
+;
 
 '' Samples the behavior at each stream occurrence, replacing occurrence values with the sampled value.
-.snapshot ( ( Behavior b ) ( Stream a ) -- ( Stream b ) ) [
+..def snapshot ( ( Behavior b ) ( Stream a ) -- ( Stream b ) )
   dup2 [ snapLater ] cons cons
   unrot [ snapSubscribe ] cons cons
   LiveStream
-] ::
-"shot" < < 2 1 Occurrence 4 8 Occurrence > > [
+;
+
+.example "shot" < < 2 1 Occurrence 4 8 Occurrence > >
   < 3 8 Occurrence > streamFrom
   1 stepper 0 runAt
   < 2 0 Occurrence 4 0 Occurrence > streamFrom
   snapshot occurrences
-] ??
+;
 
-.shotWith ( ( Occurrence a ) ( Behavior b ) ( a b -- c ) -- ( Occurrence c ) ) [
+.def shotWith ( ( Occurrence a ) ( Behavior b ) ( a b -- c ) -- ( Occurrence c ) )
   [ [ Occurrence>> over ] dip swap sampleAt ] dip call Occurrence
-] ::
+;
 
-.snapWithLater ( ( Behavior b ) ( Stream a ) ( a b -- c ) -- ( Array ( Occurrence c ) ) ) [
+.def snapWithLater ( ( Behavior b ) ( Stream a ) ( a b -- c ) -- ( Array ( Occurrence c ) ) )
   [ occurrences ] dip swapd [ shotWith ] cons cons map
-] ::
+;
 
-.snapWithListener ( a Num ( Behavior b ) ( a b -- c ) ( c Num -- ( Effect Unit ) ) -- ( Effect Unit ) ) [
+.def snapWithListener ( a Num ( Behavior b ) ( a b -- c ) ( c Num -- ( Effect Unit ) ) -- ( Effect Unit ) )
   [ [ over sampleAt rot swap ] dip call swap ] dip call
-] ::
+;
 
-.snapWithSubscribe ( ( c Num -- ( Effect Unit ) ) ( Behavior b ) ( Stream a ) ( a b -- c ) -- ( Effect Unit ) ) [
+.def snapWithSubscribe ( ( c Num -- ( Effect Unit ) ) ( Behavior b ) ( Stream a ) ( a b -- c ) -- ( Effect Unit ) )
   swap
   [ rot [ snapWithListener ] cons cons cons ] dip
   listenAt
-] ::
+;
 
 '' Samples the behavior at each stream occurrence and combines both values with the quotation.
-.snapshotWith ( ( Behavior b ) ( Stream a ) ( a b -- c ) -- ( Stream c ) ) [
+..def snapshotWith ( ( Behavior b ) ( Stream a ) ( a b -- c ) -- ( Stream c ) )
   pick pick pick [ snapWithLater ] cons cons cons
   [ [ snapWithSubscribe ] cons cons cons ] dip
   swap LiveStream
-] ::
-"snapshotWith" < < 2 11 Occurrence 4 28 Occurrence > > [
+;
+
+.example "snapshotWith" < < 2 11 Occurrence 4 28 Occurrence > >
   < 3 8 Occurrence > streamFrom
   1 stepper 0 runAt
   < 2 10 Occurrence 4 20 Occurrence > streamFrom
   [ add ] snapshotWith occurrences
-] ??
+;
 
-.applyOne ( ( Occurrence a ) ( Behavior ( a -- b ) ) -- ( Occurrence b ) ) [
+.def applyOne ( ( Occurrence a ) ( Behavior ( a -- b ) ) -- ( Occurrence b ) )
   [ Occurrence>> over ] dip swap sampleAt call Occurrence
-] ::
+;
 
-.applyLater ( ( Stream a ) ( Behavior ( a -- b ) ) -- ( Array ( Occurrence b ) ) ) [
+.def applyLater ( ( Stream a ) ( Behavior ( a -- b ) ) -- ( Array ( Occurrence b ) ) )
   [ occurrences ] dip [ applyOne ] cons map
-] ::
+;
 
 '' Applies a time-varying function behavior to each occurrence value of a stream.
-.applyAt ( ( Stream a ) ( Behavior ( a -- b ) ) -- ( Stream b ) ) [
+..def applyAt ( ( Stream a ) ( Behavior ( a -- b ) ) -- ( Stream b ) )
   [ applyLater ] cons cons Fixed
-] ::
+;
 
-.keepHit ( ( Occurrence a ) ( Behavior ( a -- Bool ) ) -- ( Maybe ( Occurrence a ) ) ) [
+.def keepHit ( ( Occurrence a ) ( Behavior ( a -- Bool ) ) -- ( Maybe ( Occurrence a ) ) )
   over [ time>> ] [ value>> ] bi
   [ sampleAt ] dip swap call
   [ Just ] [ drop Nothing ] if
-] ::
+;
 
-.filterLater ( ( Stream a ) ( Behavior ( a -- Bool ) ) -- ( Array ( Occurrence a ) ) ) [
+.def filterLater ( ( Stream a ) ( Behavior ( a -- Bool ) ) -- ( Array ( Occurrence a ) ) )
   [ occurrences ] dip [ keepHit ] cons mapMaybe
-] ::
+;
 
 '' Keeps stream occurrences whose values satisfy the time-varying predicate behavior at their occurrence times.
-.filterAt ( ( Stream a ) ( Behavior ( a -- Bool ) ) -- ( Stream a ) ) [
+..def filterAt ( ( Stream a ) ( Behavior ( a -- Bool ) ) -- ( Stream a ) )
   [ filterLater ] cons cons Fixed
-] ::
-"filterAt" < < 4 5 Occurrence > > [
+;
+
+.example "filterAt" < < 4 5 Occurrence > >
   < 3 [ 3 gt ] Occurrence > streamFrom
   [ 10 gt ] stepper 0 runAt
   < 2 5 Occurrence 4 5 Occurrence > streamFrom
   swap filterAt occurrences
-] ??
+;
 
-.keepWhenHit ( ( Occurrence a ) ( Behavior Bool ) -- ( Maybe ( Occurrence a ) ) ) [
+.def keepWhenHit ( ( Occurrence a ) ( Behavior Bool ) -- ( Maybe ( Occurrence a ) ) )
   over time>> sampleAt [ Just ] [ drop Nothing ] if
-] ::
+;
 
-.keepLater ( ( Stream a ) ( Behavior Bool ) -- ( Array ( Occurrence a ) ) ) [
+.def keepLater ( ( Stream a ) ( Behavior Bool ) -- ( Array ( Occurrence a ) ) )
   [ occurrences ] dip [ keepWhenHit ] cons mapMaybe
-] ::
+;
 
 '' Keeps stream occurrences only when the boolean behavior is true at their occurrence times.
-.keepWhen ( ( Stream a ) ( Behavior Bool ) -- ( Stream a ) ) [
+..def keepWhen ( ( Stream a ) ( Behavior Bool ) -- ( Stream a ) )
   [ keepLater ] cons cons Fixed
-] ::
-"keepWhen" < < 4 "ok" Occurrence > > [
+;
+
+.example "keepWhen" < < 4 "ok" Occurrence > >
   < 2 "no" Occurrence 4 "ok" Occurrence > streamFrom
   < 3 true Occurrence > streamFrom false stepper 0 runAt
   keepWhen occurrences
-] ??
+;
 
-.sampleHit ( ( Occurrence ( Behavior a ) ) -- ( Occurrence a ) ) [
+.def sampleHit ( ( Occurrence ( Behavior a ) ) -- ( Occurrence a ) )
   Occurrence>> over sampleAt Occurrence
-] ::
+;
 
-.sampleLatestLater ( ( Stream ( Behavior a ) ) -- ( Array ( Occurrence a ) ) ) [
+.def sampleLatestLater ( ( Stream ( Behavior a ) ) -- ( Array ( Occurrence a ) ) )
   occurrences [ sampleHit ] map
-] ::
+;
 
 '' Samples each emitted behavior at the moment its occurrence arrives.
-.sampleLatest ( ( Stream ( Behavior a ) ) -- ( Stream a ) ) [
+..def sampleLatest ( ( Stream ( Behavior a ) ) -- ( Stream a ) )
   [ sampleLatestLater ] cons Fixed
-] ::
+;

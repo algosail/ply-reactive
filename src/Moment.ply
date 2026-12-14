@@ -1,46 +1,41 @@
 '' moment runs a quotation at a time. at reads a behavior only inside that quotation.
 
-( moment, at ) @
+.use "@plylang/prelude" equal inc dec ;
+.use "@plylang/effect" ensure ;
+.use "Behavior" Behavior sampleAt fromFunction ;
+.use "Hold" stepper ;
+.use "Now" runAt ;
+.use "Occurrence" Occurrence ;
+.use "Stream" streamFrom ;
 
-"@plylang/prelude" ( equal, inc, dec ) ~
-"@plylang/effect" ( ensure ) ~
-"Behavior" ( Behavior, sampleAt, fromFunction ) ~
-"Hold" ( stepper ) ~
-"Now" ( runAt ) ~
-"Occurrence" ( Occurrence ) ~
-"Stream" ( streamFrom ) ~
-
-0 .seen ( Num ) :
-
-0 .live ( Num ) :
+.var seen ( Num ) 0 ;
+.var live ( Num ) 0 ;
 
 '' Samples a behavior at the current moment inside a `moment` quotation; throws outside one.
-.at ( ( Behavior a ) -- a ) [
+..def at ( ( Behavior a ) -- a )
   live 0 equal
   [ drop "at" throw ]
   [ seen sampleAt ]
   if
-] ::
+;
 
-.restore ( Num -- ) [
+.def restore ( Num -- )
   .seen =
   live dec .live =
-] ::
+;
 
-.during ( Num ( -- a ) -- a ) [
+.def during ( Num ( -- a ) -- a )
   swap seen swap .seen =
   live inc .live =
   [ restore ] cons
   ensure
-] ::
+;
 
 '' Creates a continuous behavior from a quotation that may read other behaviors via `at`.
-.moment ( ( -- a ) -- ( Behavior a ) ) [
-  [ during ] cons fromFunction
-] ::
+..def moment ( ( -- a ) -- ( Behavior a ) ) [ during ] cons fromFunction ;
 
 ' A branch that does not call at does not read that behavior.
-"unread" < 2 > [
+.test "unread" < 2 >
   < 10 true Occurrence > streamFrom false stepper 0 runAt
   < 5 9 Occurrence > streamFrom 0 stepper 0 runAt
   2 [ nip ] cons fromFunction
@@ -50,4 +45,4 @@
     if
   ] cons cons cons
   moment 5 sampleAt
-] ?
+;

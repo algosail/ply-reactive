@@ -1,177 +1,155 @@
 '' A stream is the list of its occurrences. Asking for them runs the quotation.
 '' Building the stream does not.
 
-( Stream, Fixed, Live, StreamStore, LiveStream,
-  pullStream, streamFrom, occurrences, emptyStream, moments, fromTime,
-  openStream, sealStream, insertOccurrence, storeEvents, addListener, listenAt ) @
+.use "@plylang/prelude"
+  Semigroup Monoid Functor Filterable concat empty map filter partition reject append size
+  isEmpty gt lte gte mul
+;
+.use "@plylang/maybe" Maybe Just Nothing fromJust ;
+.use "@plylang/arrays" head skip updateAt ;
+.use "@plylang/arrays/Array/ST" STArray new push pushAll unsafeFreeze ;
+.use "@plylang/effect" Effect perform ensure ;
+.use "@plylang/refs" Ref new .newRef read write modify_ ;
+.use "Occurrence" Occurrence ;
 
-"@plylang/prelude" (
-  Semigroup, Monoid, Functor, Filterable,
-  concat, empty, map, filter, partition, reject,
-  append, size, isEmpty, gt, lte, gte, mul
-) ~
-"@plylang/maybe" ( Maybe, Just, Nothing, fromJust ) ~
-"@plylang/arrays" ( head, skip, updateAt ) ~
-"@plylang/arrays/Array/ST" ( STArray, new, push, pushAll, unsafeFreeze ) ~
-"@plylang/effect" ( Effect, perform, ensure ) ~
-"@plylang/refs" ( Ref, new .newRef, read, write, modify_ ) ~
-"Occurrence" ( Occurrence ) ~
-
-.SlotState ( a.
-  Unopened ( Array ( a Num -- ( Effect Unit ) ) )
-  | Resolving
-  | Bound ( Stream a )
-) ;
+..opaque StreamSlot a | Unopened (Array (a Num -- (Effect Unit))) | Resolving | Bound (Stream a) ;
 
 '' Mutable backing store holding recorded occurrences and active listeners for a live stream.
-.StreamStore ( a.
-  StreamStore
-    .events ( Array ( Occurrence a ) )
-    .listeners ( Array ( Maybe ( a Num -- ( Effect Unit ) ) ) )
-) ;
+..data StreamStore a
+  .events (Array (Occurrence a))
+  .listeners (Array (Maybe (a Num -- (Effect Unit))))
+;
 
 '' Time-ordered sequence of occurrences backed by a thunk, forward-reference hole, or live subscription source.
-.Stream ( a.
-  Fixed ( -- ( Array ( Occurrence a ) ) )
-  | Open ( Ref ( SlotState a ) )
-  | Live ( Ref ( StreamStore a ) )
-  | LiveStream
-      .pullEvents ( -- ( Array ( Occurrence a ) ) )
-      .subscribe ( ( a Num -- ( Effect Unit ) ) -- ( Effect Unit ) )
-) ;
+..data Stream a
+  | Fixed (-- (Array (Occurrence a)))
+  | Open (Ref (StreamSlot a))
+  | Live (Ref (StreamStore a))
+  | LiveStream .pullEvents (-- (Array (Occurrence a))) .subscribe ((a Num -- (Effect Unit)) -- (Effect Unit))
+;
 
 '' The sealed hole reads the real stream. Resolving yields empty when that stream reads the hole.
-.pullBound ( ( Ref ( SlotState a ) ) ( Stream a ) -- ( Array ( Occurrence a ) ) ) [
+.def pullBound ( ( Ref ( StreamSlot a ) ) ( Stream a ) -- ( Array ( Occurrence a ) ) )
   [ dup read swap dup Resolving write ] dip
   [ occurrences ] cons
   [ swap [ write ] cons cons ] dip
   swap ensure
-] ::
+;
 
-.readSlot ( ( Ref ( SlotState a ) ) ( SlotState a ) -- ( -- ( Array ( Occurrence a ) ) ) ) [
+.def readSlot ( ( Ref ( StreamSlot a ) ) ( StreamSlot a ) -- ( -- ( Array ( Occurrence a ) ) ) )
   _ Unopened -> drop2 "open" throw,
   _ Resolving -> drop2 [ <> ],
   _ Bound -> Bound>> [ pullBound ] cons cons
-] ::
+;
 
 '' Reads the recorded occurrences from a stream store ref.
-.storeEvents ( ( Ref ( StreamStore a ) ) -- ( Array ( Occurrence a ) ) ) [
+..def storeEvents ( ( Ref ( StreamStore a ) ) -- ( Array ( Occurrence a ) ) )
   read events>>
-] ::
+;
 
 '' Returns a thunk that evaluates the occurrences of a stream.
-.pullStream ( ( Stream a ) -- ( -- ( Array ( Occurrence a ) ) ) ) [
+..def pullStream ( ( Stream a ) -- ( -- ( Array ( Occurrence a ) ) ) )
   Fixed -> Fixed>>,
   Open -> Open>> dup read readSlot,
   Live -> Live>> [ storeEvents ] cons,
   LiveStream -> pullEvents>>
-] ::
+;
 
 '' Creates an unsealed forward-reference hole for a stream.
-.openStream ( -- ( Stream a ) ) [
-  <> Unopened newRef Open
-] ::
+..def openStream ( -- ( Stream a ) ) <> Unopened newRef Open ;
 
 '' A listener that arrived while the hole was unopened is attached to the stream being sealed.
-.bindPending ( ( Ref ( SlotState a ) ) ( Stream a ) ( Array ( a Num -- ( Effect Unit ) ) ) -- ) [
+.def bindPending ( ( Ref ( StreamSlot a ) ) ( Stream a ) ( Array ( a Num -- ( Effect Unit ) ) ) -- )
   [ tuck Bound write ] dip
   swap [ listenAt ] cons map drop
-] ::
+;
 
-.bindSlot ( ( Ref ( SlotState a ) ) ( Stream a ) ( SlotState a ) -- ) [
+.def bindSlot ( ( Ref ( StreamSlot a ) ) ( Stream a ) ( StreamSlot a ) -- )
   _ _ Unopened -> Unopened>> bindPending,
   _ _ _ -> drop2 drop "seal" throw drop
-] ::
+;
 
 '' Seals an open stream hole with its concrete stream and attaches queued listeners; throws if already sealed.
-.sealStream ( ( Stream a ) ( Stream a ) -- ) [
+..def sealStream ( ( Stream a ) ( Stream a ) -- )
   Open _ -> [ Open>> ] dip over read bindSlot,
   _ _ -> drop2 "seal" throw drop
-] ::
+;
 
-.guardedListen ( a Num ( Ref Bool ) ( a Num -- ( Effect Unit ) ) -- ( Effect Unit ) ) [
+.def guardedListen ( a Num ( Ref Bool ) ( a Num -- ( Effect Unit ) ) -- ( Effect Unit ) )
   swap read
   [ call ]
   [ drop2 drop [ unit ] Effect ]
   if
-] ::
+;
 
-.pushListener ( ( StreamStore a ) ( a Num -- ( Effect Unit ) ) -- ( StreamStore a ) ) [
+.def pushListener ( ( StreamStore a ) ( a Num -- ( Effect Unit ) ) -- ( StreamStore a ) )
   [ StreamStore>> ] dip Just append StreamStore
-] ::
+;
 
-.registerListener ( ( a Num -- ( Effect Unit ) ) ( Ref ( StreamStore a ) ) -- ) [
+.def registerListener ( ( a Num -- ( Effect Unit ) ) ( Ref ( StreamStore a ) ) -- )
   swap [ pushListener ] cons modify_
-] ::
+;
 
-.clearListener ( ( StreamStore a ) Num -- ( StreamStore a ) ) [
+.def clearListener ( ( StreamStore a ) Num -- ( StreamStore a ) )
   [ StreamStore>> ] dip Nothing updateAt StreamStore
-] ::
+;
 
-.removeListener ( ( Ref ( StreamStore a ) ) Num -- ) [
-  [ clearListener ] cons modify_
-] ::
+.def removeListener ( ( Ref ( StreamStore a ) ) Num -- ) [ clearListener ] cons modify_ ;
 
 '' Unsubscribing writes Nothing into the listener slot. A later push skips that slot.
-.addListener ( ( a Num -- ( Effect Unit ) ) ( Ref ( StreamStore a ) ) -- ( Effect Unit ) ) [
+..def addListener ( ( a Num -- ( Effect Unit ) ) ( Ref ( StreamStore a ) ) -- ( Effect Unit ) )
   tuck
   dup read listeners>> size
   [ registerListener ] dip
   [ removeListener unit ] cons cons Effect
-] ::
+;
 
 '' The listener stays until its cleanup runs. An unopened hole queues it and attaches at seal.
-.queueListener ( ( a Num -- ( Effect Unit ) ) ( Ref ( SlotState a ) ) ( Array ( a Num -- ( Effect Unit ) ) ) -- ( Effect Unit ) ) [
+.def queueListener ( ( a Num -- ( Effect Unit ) ) ( Ref ( StreamSlot a ) ) ( Array ( a Num -- ( Effect Unit ) ) ) -- ( Effect Unit ) )
   rot
   true newRef
   dup [ false write unit ] cons Effect
   [ swap [ guardedListen ] cons cons append Unopened write ] dip
-] ::
+;
 
-.listenSlot ( ( SlotState a ) ( a Num -- ( Effect Unit ) ) ( Ref ( SlotState a ) ) -- ( Effect Unit ) ) [
+.def listenSlot ( ( StreamSlot a ) ( a Num -- ( Effect Unit ) ) ( Ref ( StreamSlot a ) ) -- ( Effect Unit ) )
   Unopened _ _ -> [ Unopened>> ] dip2 rot queueListener,
   Resolving _ _ -> drop2 drop [ unit ] Effect,
   Bound _ _ -> drop [ Bound>> ] dip swap listenAt
-] ::
+;
 
-.listenOpen ( ( a Num -- ( Effect Unit ) ) ( Ref ( SlotState a ) ) -- ( Effect Unit ) ) [
+.def listenOpen ( ( a Num -- ( Effect Unit ) ) ( Ref ( StreamSlot a ) ) -- ( Effect Unit ) )
   dup read unrot listenSlot
-] ::
+;
 
 '' The listener receives each later occurrence and its time. A fixed stream has no listeners.
-.listenAt ( ( a Num -- ( Effect Unit ) ) ( Stream a ) -- ( Effect Unit ) ) [
+..def listenAt ( ( a Num -- ( Effect Unit ) ) ( Stream a ) -- ( Effect Unit ) )
   _ Fixed -> drop2 [ unit ] Effect,
   _ Live -> Live>> addListener,
   _ Open -> Open>> listenOpen,
   _ LiveStream -> LiveStream>> [ call drop ] dip call
-] ::
+;
 
 '' Builds a fixed stream from an array of occurrences.
-.streamFrom ( ( Array ( Occurrence a ) ) -- ( Stream a ) ) [
-  quote Fixed
-] ::
+..def streamFrom ( ( Array ( Occurrence a ) ) -- ( Stream a ) ) quote Fixed ;
 
 '' Evaluates and returns all occurrences of a stream.
-.occurrences ( ( Stream a ) -- ( Array ( Occurrence a ) ) ) [
-  pullStream call
-] ::
+..def occurrences ( ( Stream a ) -- ( Array ( Occurrence a ) ) ) pullStream call ;
 
 '' Creates a stream with no occurrences.
-.emptyStream ( -- ( Stream a ) ) [
-  [ <> ] Fixed
-] ::
+..def emptyStream ( -- ( Stream a ) ) [ <> ] Fixed ;
 
-.takeUpper ( ( STArray ( Occurrence a ) ) ( Array ( Occurrence a ) ) ( Array ( Occurrence a ) ) ( Occurrence a ) -- ( STArray ( Occurrence a ) ) ( Array ( Occurrence a ) ) ( Array ( Occurrence a ) ) ) [
+.def takeUpper ( ( STArray ( Occurrence a ) ) ( Array ( Occurrence a ) ) ( Array ( Occurrence a ) ) ( Occurrence a ) -- ( STArray ( Occurrence a ) ) ( Array ( Occurrence a ) ) ( Array ( Occurrence a ) ) )
   swap 1 skip swap
   [ rot ] dip push unrot
-] ::
+;
 
-.takeLower ( ( STArray ( Occurrence a ) ) ( Array ( Occurrence a ) ) ( Array ( Occurrence a ) ) ( Occurrence a ) -- ( STArray ( Occurrence a ) ) ( Array ( Occurrence a ) ) ( Array ( Occurrence a ) ) ) [
+.def takeLower ( ( STArray ( Occurrence a ) ) ( Array ( Occurrence a ) ) ( Array ( Occurrence a ) ) ( Occurrence a ) -- ( STArray ( Occurrence a ) ) ( Array ( Occurrence a ) ) ( Array ( Occurrence a ) ) )
   [ [ 1 skip ] dip ] dip
   [ rot ] dip push unrot
-] ::
+;
 
-.mergeHeads ( ( STArray ( Occurrence a ) ) ( Array ( Occurrence a ) ) ( Array ( Occurrence a ) ) -- ( STArray ( Occurrence a ) ) ) [
+.def mergeHeads ( ( STArray ( Occurrence a ) ) ( Array ( Occurrence a ) ) ( Array ( Occurrence a ) ) -- ( STArray ( Occurrence a ) ) )
   over head fromJust
   over head fromJust
   dup2 [ time>> ] bia gt
@@ -179,9 +157,9 @@
   [ drop takeLower ]
   if
   mergeLoop
-] ::
+;
 
-.mergeLoop ( ( STArray ( Occurrence a ) ) ( Array ( Occurrence a ) ) ( Array ( Occurrence a ) ) -- ( STArray ( Occurrence a ) ) ) [
+.def mergeLoop ( ( STArray ( Occurrence a ) ) ( Array ( Occurrence a ) ) ( Array ( Occurrence a ) ) -- ( STArray ( Occurrence a ) ) )
   dup isEmpty
   [ drop pushAll ]
   [ over isEmpty
@@ -189,206 +167,198 @@
     [ mergeHeads ]
     if ]
   if
-] ::
+;
 
-.mergeTimes ( ( Array ( Occurrence a ) ) ( Array ( Occurrence a ) ) -- ( Array ( Occurrence a ) ) ) [
+.def mergeTimes ( ( Array ( Occurrence a ) ) ( Array ( Occurrence a ) ) -- ( Array ( Occurrence a ) ) )
   [ new ] dip2 mergeLoop unsafeFreeze
-] ::
+;
 
-.mergedStreams ( ( Stream a ) ( Stream a ) -- ( Array ( Occurrence a ) ) ) [
+.def mergedStreams ( ( Stream a ) ( Stream a ) -- ( Array ( Occurrence a ) ) )
   [ occurrences ] bia mergeTimes
-] ::
+;
 
-.runBoth ( ( Effect Unit ) ( Effect Unit ) -- Unit ) [
-  [ perform drop ] dip perform
-] ::
+.def runBoth ( ( Effect Unit ) ( Effect Unit ) -- Unit ) [ perform drop ] dip perform ;
 
-.afterStop ( ( Effect Unit ) ( Effect Unit ) -- ( Effect Unit ) ) [
+.def afterStop ( ( Effect Unit ) ( Effect Unit ) -- ( Effect Unit ) )
   [ runBoth ] cons cons Effect
-] ::
+;
 
-.bothSubscribe ( ( a Num -- ( Effect Unit ) ) ( Stream a ) ( Stream a ) -- ( Effect Unit ) ) [
+.def bothSubscribe ( ( a Num -- ( Effect Unit ) ) ( Stream a ) ( Stream a ) -- ( Effect Unit ) )
   rot tuck
   swap listenAt
   [ swap listenAt ] dip
   afterStop
-] ::
+;
 
-.combineStream ( ( Stream a ) ( Stream a ) -- ( Stream a ) ) [
+.def combineStream ( ( Stream a ) ( Stream a ) -- ( Stream a ) )
   dup2 [ mergedStreams ] cons cons
   unrot [ bothSubscribe ] cons cons
   LiveStream
-] ::
+;
 
-.upTo ( ( Occurrence a ) ( Occurrence a ) -- Bool ) [
-  [ time>> ] bia lte
-] ::
+.def upTo ( ( Occurrence a ) ( Occurrence a ) -- Bool ) [ time>> ] bia lte ;
 
 '' Inserts an occurrence into a time-sorted array, preserving order for equal timestamps.
-.insertOccurrence ( ( Array ( Occurrence a ) ) ( Occurrence a ) -- ( Array ( Occurrence a ) ) ) [
+..def insertOccurrence ( ( Array ( Occurrence a ) ) ( Occurrence a ) -- ( Array ( Occurrence a ) ) )
   tuck [ upTo ] cons partition
   swap rot append swap concat
-] ::
+;
 
-.keepLater ( ( Stream a ) ( a -- Bool ) -- ( Array ( Occurrence a ) ) ) [
+.def keepLater ( ( Stream a ) ( a -- Bool ) -- ( Array ( Occurrence a ) ) )
   [ [ value>> ] dip call ] cons
   [ occurrences ] dip
   filter
-] ::
+;
 
-.dropLater ( ( Stream a ) ( a -- Bool ) -- ( Array ( Occurrence a ) ) ) [
+.def dropLater ( ( Stream a ) ( a -- Bool ) -- ( Array ( Occurrence a ) ) )
   [ [ value>> ] dip call ] cons
   [ occurrences ] dip
   reject
-] ::
+;
 
-.keepListener ( a Num ( a -- Bool ) ( a Num -- ( Effect Unit ) ) -- ( Effect Unit ) ) [
+.def keepListener ( a Num ( a -- Bool ) ( a Num -- ( Effect Unit ) ) -- ( Effect Unit ) )
   swap [ pick ] dip call
   [ call ]
   [ drop2 drop [ unit ] Effect ]
   if
-] ::
+;
 
-.dropListener ( a Num ( a -- Bool ) ( a Num -- ( Effect Unit ) ) -- ( Effect Unit ) ) [
+.def dropListener ( a Num ( a -- Bool ) ( a Num -- ( Effect Unit ) ) -- ( Effect Unit ) )
   swap [ pick ] dip call
   [ drop2 drop [ unit ] Effect ]
   [ call ]
   if
-] ::
+;
 
-.keepSubscribe ( ( a Num -- ( Effect Unit ) ) ( Stream a ) ( a -- Bool ) -- ( Effect Unit ) ) [
+.def keepSubscribe ( ( a Num -- ( Effect Unit ) ) ( Stream a ) ( a -- Bool ) -- ( Effect Unit ) )
   rot [ keepListener ] cons cons swap listenAt
-] ::
+;
 
-.dropSubscribe ( ( a Num -- ( Effect Unit ) ) ( Stream a ) ( a -- Bool ) -- ( Effect Unit ) ) [
+.def dropSubscribe ( ( a Num -- ( Effect Unit ) ) ( Stream a ) ( a -- Bool ) -- ( Effect Unit ) )
   rot [ dropListener ] cons cons swap listenAt
-] ::
+;
 
-.filterStream ( ( Stream a ) ( a -- Bool ) -- ( Stream a ) ) [
+.def filterStream ( ( Stream a ) ( a -- Bool ) -- ( Stream a ) )
   dup2 [ keepLater ] cons cons
   unrot [ keepSubscribe ] cons cons
   LiveStream
-] ::
+;
 
-.rejectStream ( ( Stream a ) ( a -- Bool ) -- ( Stream a ) ) [
+.def rejectStream ( ( Stream a ) ( a -- Bool ) -- ( Stream a ) )
   dup2 [ dropLater ] cons cons
   unrot [ dropSubscribe ] cons cons
   LiveStream
-] ::
+;
 
-.partitionStream ( ( Stream a ) ( a -- Bool ) -- ( Stream a ) ( Stream a ) ) [
+.def partitionStream ( ( Stream a ) ( a -- Bool ) -- ( Stream a ) ( Stream a ) )
   dup2 filterStream unrot rejectStream
-] ::
+;
 
-.mapValue ( ( Occurrence a ) ( a -- b ) -- ( Occurrence b ) ) [
+.def mapValue ( ( Occurrence a ) ( a -- b ) -- ( Occurrence b ) )
   [ Occurrence>> ] dip call Occurrence
-] ::
+;
 
-.timeOnly ( ( Occurrence a ) -- ( Occurrence Num ) ) [
-  time>> dup Occurrence
-] ::
+.def timeOnly ( ( Occurrence a ) -- ( Occurrence Num ) ) time>> dup Occurrence ;
 
-.momentsLater ( ( Stream a ) -- ( Array ( Occurrence Num ) ) ) [
+.def momentsLater ( ( Stream a ) -- ( Array ( Occurrence Num ) ) )
   occurrences [ timeOnly ] map
-] ::
+;
 
-.momentsListener ( a Num ( Num Num -- ( Effect Unit ) ) -- ( Effect Unit ) ) [
+.def momentsListener ( a Num ( Num Num -- ( Effect Unit ) ) -- ( Effect Unit ) )
   [ nip dup ] dip call
-] ::
+;
 
-.momentsSubscribe ( ( Num Num -- ( Effect Unit ) ) ( Stream a ) -- ( Effect Unit ) ) [
+.def momentsSubscribe ( ( Num Num -- ( Effect Unit ) ) ( Stream a ) -- ( Effect Unit ) )
   [ [ momentsListener ] cons ] dip listenAt
-] ::
+;
 
 '' Replaces each occurrence value in a stream with its own timestamp.
-.moments ( ( Stream a ) -- ( Stream Num ) ) [
+..def moments ( ( Stream a ) -- ( Stream Num ) )
   dup [ momentsLater ] cons
   swap [ momentsSubscribe ] cons
   LiveStream
-] ::
+;
 
-.notBefore ( ( Occurrence a ) Num -- Bool ) [
-  [ time>> ] dip gte
-] ::
+.def notBefore ( ( Occurrence a ) Num -- Bool ) [ time>> ] dip gte ;
 
-.fromLater ( ( Stream a ) Num -- ( Array ( Occurrence a ) ) ) [
+.def fromLater ( ( Stream a ) Num -- ( Array ( Occurrence a ) ) )
   [ occurrences ] dip [ notBefore ] cons filter
-] ::
+;
 
-.fromListener ( a Num Num ( a Num -- ( Effect Unit ) ) -- ( Effect Unit ) ) [
+.def fromListener ( a Num Num ( a Num -- ( Effect Unit ) ) -- ( Effect Unit ) )
   [ over swap gte ] dip
   swap
   [ call ]
   [ drop2 drop [ unit ] Effect ]
   if
-] ::
+;
 
-.fromSubscribe ( ( a Num -- ( Effect Unit ) ) ( Stream a ) Num -- ( Effect Unit ) ) [
+.def fromSubscribe ( ( a Num -- ( Effect Unit ) ) ( Stream a ) Num -- ( Effect Unit ) )
   rot [ fromListener ] cons cons swap listenAt
-] ::
+;
 
 '' Drops occurrences before the given timestamp, keeping those at or after it.
-.fromTime ( ( Stream a ) Num -- ( Stream a ) ) [
+..def fromTime ( ( Stream a ) Num -- ( Stream a ) )
   dup2 [ fromLater ] cons cons
   unrot [ fromSubscribe ] cons cons
   LiveStream
-] ::
+;
 
-.mapLater ( ( Stream a ) ( a -- b ) -- ( Array ( Occurrence b ) ) ) [
+.def mapLater ( ( Stream a ) ( a -- b ) -- ( Array ( Occurrence b ) ) )
   [ occurrences ] dip [ mapValue ] cons map
-] ::
+;
 
-.mapListener ( a Num ( a -- b ) ( b Num -- ( Effect Unit ) ) -- ( Effect Unit ) ) [
+.def mapListener ( a Num ( a -- b ) ( b Num -- ( Effect Unit ) ) -- ( Effect Unit ) )
   [ [ swap ] dip call swap ] dip call
-] ::
+;
 
-.mapSubscribe ( ( b Num -- ( Effect Unit ) ) ( Stream a ) ( a -- b ) -- ( Effect Unit ) ) [
+.def mapSubscribe ( ( b Num -- ( Effect Unit ) ) ( Stream a ) ( a -- b ) -- ( Effect Unit ) )
   rot [ mapListener ] cons cons swap listenAt
-] ::
+;
 
-.mapStream ( ( Stream a ) ( a -- b ) -- ( Stream b ) ) [
+.def mapStream ( ( Stream a ) ( a -- b ) -- ( Stream b ) )
   dup2 [ mapLater ] cons cons
   unrot [ mapSubscribe ] cons cons
   LiveStream
-] ::
+;
 
-( Functor Stream ) [
+.impl Functor Stream
   .map mapStream
-] #
+;
 
-( Filterable Stream ) [
+.impl Filterable Stream
   .filter filterStream
   .partition partitionStream
-] #
+;
 
-( Semigroup, Monoid ( Stream a ) ) [
+.impl Semigroup, Monoid (Stream a)
   .concat combineStream
   .empty emptyStream
-] #
+;
 
 ' map keeps the moment and squares the value.
 ' concat hears the lower stream first at one moment.
-"squares" < < 1 1 Occurrence 3 4 Occurrence > > [
+.test "squares" < < 1 1 Occurrence 3 4 Occurrence > >
   < 1 1 Occurrence 3 2 Occurrence > streamFrom
   [ dup mul ] map
   occurrences
-] ?
+;
 
-"combined" < <
+.test "combined" < <
   0 "a" Occurrence
   1 "b" Occurrence
   2 "c" Occurrence
   2 "d" Occurrence
   3 "e" Occurrence
-> > [
+> >
   < 0 "a" Occurrence 2 "c" Occurrence > streamFrom
   < 1 "b" Occurrence 2 "d" Occurrence 3 "e" Occurrence > streamFrom
   concat
   occurrences
-] ?
+;
 
-"partitioned" < < 2 4 Occurrence > < 1 1 Occurrence 3 2 Occurrence > > [
+.test "partitioned" < < 2 4 Occurrence > < 1 1 Occurrence 3 2 Occurrence > >
   < 1 1 Occurrence 2 4 Occurrence 3 2 Occurrence > streamFrom
   [ 3 gt ] partition
   [ occurrences ] bia
-] ?
+;

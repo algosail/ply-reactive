@@ -1,77 +1,74 @@
 '' Forward-declared reactive values, sealed once. loop ties a stream, behavior, or future to itself.
 
-( Forward, openLoop, sealLoop, loop ) @
-
-"@plylang/prelude" ( concat, of ) ~
-"Behavior" ( Behavior, openBehavior, sealBehavior, fromFunction, sampleAt ) ~
-"Future" ( Future, openFuture, sealFuture, FutureState, Resolved, Pending, NeverState, futureState ) ~
-"Now" ( Now, runNow, runAt ) ~
-"Occurrence" ( Occurrence ) ~
-"Sink" ( StreamSink, streamSink ) ~
-"Stream" ( Stream, openStream, sealStream, streamFrom, occurrences ) ~
+.use "@plylang/prelude" concat of ;
+.use "Behavior" Behavior openBehavior sealBehavior fromFunction sampleAt ;
+.use "Future" Future openFuture sealFuture FutureState Resolved Pending NeverState futureState ;
+.use "Now" Now runNow runAt ;
+.use "Occurrence" Occurrence ;
+.use "Sink" StreamSink streamSink ;
+.use "Stream" Stream openStream sealStream streamFrom occurrences ;
 
 '' Type class for reactive values that support forward-declared holes sealed once.
-.Forward ( f.
+..class Forward f
   '' Creates an unsealed forward-reference hole.
   .openLoop ( -- ( f a ) )
   '' Seals a forward-reference hole with its concrete value.
   .sealLoop ( ( f a ) ( f a ) -- )
-) &
+;
 
-( Forward Behavior ) [
+.impl Forward Behavior
   .openLoop openBehavior
   .sealLoop sealBehavior
-] #
+;
 
-( Forward Stream ) [
+.impl Forward Stream
   .openLoop openStream
   .sealLoop sealStream
-] #
+;
 
-( Forward Future ) [
+.impl Forward Future
   .openLoop openFuture
   .sealLoop sealFuture
-] #
+;
 
-.looped ( a f. Forward f => Num ( ( f a ) -- ( Now ( f a ) ) ) -- ( f a ) ) [
+.def looped ( a f. Forward f => Num ( ( f a ) -- ( Now ( f a ) ) ) -- ( f a ) )
   nip openLoop swap over swap call runNow dupd sealLoop
-] ::
+;
 
 '' Ties a reactive fixed point by passing an open hole to the quotation and sealing it with the result.
-.loop ( a f. Forward f => ( ( f a ) -- ( Now ( f a ) ) ) -- ( Now ( f a ) ) ) [
+..def loop ( a f. Forward f => ( ( f a ) -- ( Now ( f a ) ) ) -- ( Now ( f a ) ) )
   [ looped ] cons Now
-] ::
-"tied" < < 1 7 Occurrence > > [
+;
+
+.example "tied" < < 1 7 Occurrence > >
   [ < 1 7 Occurrence > streamFrom concat [ nip ] cons Now ]
   loop 0 runAt occurrences
-] ??
+;
 
 ' loop seals a stream that mentions its own hole, and the occurrence is heard.
-.readState ( ( FutureState Num ) -- Num ) [
+.def readState ( ( FutureState Num ) -- Num )
   Resolved -> Resolved>>,
   Pending -> Pending>> value>>,
   NeverState -> drop 0
-] ::
+;
 
-.resolvedFuture ( a -- ( Future a ) ) [
-  of
-] ::
+.def resolvedFuture ( a -- ( Future a ) ) of ;
 
 ' A push after seal is heard through the hole.
-"forwarded" < < 2 4 Occurrence > > [
+.test "forwarded" < < 2 4 Occurrence > >
   openStream dup streamSink tuck stream>> sealStream
   dup push>> 4 2 rot call
   drop occurrences
-] ?
+;
 
 ' The hole is sealed with a constant behavior. Sampling it reads that behavior.
-"held" < 4 > [
+.test "held" < 4 >
   [ drop 4 [ nip ] cons fromFunction [ nip ] cons Now ]
   loop 0 runAt 0 sampleAt
-] ?
+;
 
 ' The hole is sealed with a future that has already happened.
-"once" < 5 > [
+.test "once" < 5 >
   [ drop 5 resolvedFuture [ nip ] cons Now ]
   loop 0 runAt futureState readState
-] ?
+;

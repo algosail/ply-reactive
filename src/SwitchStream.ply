@@ -1,99 +1,88 @@
 '' Follow whichever stream a behavior holds at each moment.
 
-( switchLatest, switchStreamFrom, switchStream ) @
-
-"@plylang/prelude" ( map, filter, fold, isEmpty, and, lt, gte ) ~
-"@plylang/arrays/Array/ST" ( STArray, new, pushAll, unsafeFreeze ) ~
-"Behavior" ( Behavior, BehaviorKind, Continuous, Constant, Discrete, sampleAt, behaviorKind ) ~
-"Hold" ( stepperFrom ) ~
-"Now" ( Now, sample, runAt ) ~
-"Occurrence" ( Occurrence ) ~
-"Stream" ( Stream, emptyStream, occurrences, streamFrom ) ~
+.use "@plylang/prelude" map filter fold isEmpty and lt gte ;
+.use "@plylang/arrays/Array/ST" STArray new pushAll unsafeFreeze ;
+.use "Behavior" Behavior BehaviorKind Continuous Constant Discrete sampleAt behaviorKind ;
+.use "Hold" stepperFrom ;
+.use "Now" Now sample runAt ;
+.use "Occurrence" Occurrence ;
+.use "Stream" Stream emptyStream occurrences streamFrom ;
 
 '' The buffer is frozen once, when the cut finishes.
-.Cut ( a.
-  Cut
-    .acc ( STArray ( Occurrence a ) )
-    .stream ( Stream a )
-    .start Num
-) ;
+.data Cut a .acc (STArray (Occurrence a)) .stream (Stream a) .start Num ;
 
-.notBefore ( ( Occurrence a ) Num -- Bool ) [
-  [ time>> ] dip gte
-] ::
+.def notBefore ( ( Occurrence a ) Num -- Bool ) [ time>> ] dip gte ;
 
-.inSpan ( ( Occurrence a ) Num Num -- Bool ) [
+.def inSpan ( ( Occurrence a ) Num Num -- Bool )
   rot time>>
   dup [ swap lt ] dip
   rot gte and
-] ::
+;
 
-.cutBetween ( ( Stream a ) Num Num -- ( Array ( Occurrence a ) ) ) [
+.def cutBetween ( ( Stream a ) Num Num -- ( Array ( Occurrence a ) ) )
   [ inSpan ] cons cons [ occurrences ] dip filter
-] ::
+;
 
-.cutOpen ( ( Stream a ) Num -- ( Array ( Occurrence a ) ) ) [
+.def cutOpen ( ( Stream a ) Num -- ( Array ( Occurrence a ) ) )
   [ notBefore ] cons [ occurrences ] dip filter
-] ::
+;
 
-.takeCut ( ( Cut a ) ( Occurrence ( Stream a ) ) -- ( Cut a ) ) [
+.def takeCut ( ( Cut a ) ( Occurrence ( Stream a ) ) -- ( Cut a ) )
   [ Cut>> ] dip Occurrence>>
   [ dup [ cutBetween pushAll ] dip ] dip
   swap Cut
-] ::
+;
 
-.finishCut ( ( Cut a ) -- ( Array ( Occurrence a ) ) ) [
+.def finishCut ( ( Cut a ) -- ( Array ( Occurrence a ) ) )
   Cut>> cutOpen pushAll unsafeFreeze
-] ::
+;
 
-.joined ( ( Stream a ) ( Array ( Occurrence ( Stream a ) ) ) -- ( Stream a ) ) [
+.def joined ( ( Stream a ) ( Array ( Occurrence ( Stream a ) ) ) -- ( Stream a ) )
   swap new swap -1 Cut
   [ takeCut ] fold
   finishCut streamFrom
-] ::
+;
 
-.quiet ( ( Behavior ( Stream a ) ) ( Array ( Occurrence ( Stream a ) ) ) -- ( Stream a ) ) [
+.def quiet ( ( Behavior ( Stream a ) ) ( Array ( Occurrence ( Stream a ) ) ) -- ( Stream a ) )
   drop 0 sampleAt
-] ::
+;
 
-.loud ( ( Behavior ( Stream a ) ) ( Array ( Occurrence ( Stream a ) ) ) -- ( Stream a ) ) [
+.def loud ( ( Behavior ( Stream a ) ) ( Array ( Occurrence ( Stream a ) ) ) -- ( Stream a ) )
   [ -1 sampleAt ] dip joined
-] ::
+;
 
-.walked ( ( Behavior ( Stream a ) ) ( Stream ( Stream a ) ) -- ( Stream a ) ) [
+.def walked ( ( Behavior ( Stream a ) ) ( Stream ( Stream a ) ) -- ( Stream a ) )
   occurrences
   dup isEmpty
   [ quiet ] [ loud ] if
-] ::
+;
 
-.turned ( ( Behavior ( Stream a ) ) ( BehaviorKind ( Stream a ) ) -- ( Stream a ) ) [
+.def turned ( ( Behavior ( Stream a ) ) ( BehaviorKind ( Stream a ) ) -- ( Stream a ) )
   _ Constant -> drop 0 sampleAt,
   _ Continuous -> drop2 "flow" throw,
   _ Discrete -> Discrete>> walked
-] ::
+;
 
 '' Flattens a behavior of streams by forwarding occurrences from whichever inner stream is active at each moment.
-.switchLatest ( ( Behavior ( Stream a ) ) -- ( Stream a ) ) [
-  dup behaviorKind turned
-] ::
+..def switchLatest ( ( Behavior ( Stream a ) ) -- ( Stream a ) ) dup behaviorKind turned ;
 
 '' Behavior returning a stream that switches to each new inner stream emitted by the outer stream.
-.switchStreamFrom ( ( Stream ( Stream a ) ) -- ( Behavior ( Stream a ) ) ) [
+..def switchStreamFrom ( ( Stream ( Stream a ) ) -- ( Behavior ( Stream a ) ) )
   emptyStream stepperFrom [ switchLatest ] map
-] ::
+;
 
 '' Flattens a stream of streams, switching to each inner stream from the moment it arrives.
-.switchStream ( ( Stream ( Stream a ) ) -- ( Now ( Stream a ) ) ) [
+..def switchStream ( ( Stream ( Stream a ) ) -- ( Now ( Stream a ) ) )
   switchStreamFrom sample
-] ::
+;
 
 ' switchStream hears the latest inner stream from the moment it arrives.
-"switched" < <
+.example "switched" < <
   1 "a" Occurrence
   2 "b" Occurrence
   3 "c" Occurrence
   4 "d" Occurrence
-> > [
+> >
   < 1 < 0 "early" Occurrence
         1 "a" Occurrence
         2 "b" Occurrence
@@ -103,4 +92,4 @@
       > streamFrom Occurrence
   > streamFrom
   switchStream 0 runAt occurrences
-] ??
+;
