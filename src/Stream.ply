@@ -2,11 +2,11 @@
 '' Building the stream does not.
 
 .use "@plylang/prelude"
-  Semigroup Monoid Functor Filterable concat empty map filter partition reject append size
-  isEmpty gt lte gte mul
+  Setoid Semigroup Monoid Functor Filterable equal not concat empty map filter partition reject
+  fold append size isEmpty gt lte gte mul
 ;
 .use "@plylang/maybe" Maybe Just Nothing fromJust ;
-.use "@plylang/arrays" head skip updateAt ;
+.use "@plylang/arrays" head skip updateAt mapMaybe ;
 .use "@plylang/arrays/Array/ST" STArray new push pushAll unsafeFreeze ;
 .use "@plylang/effect" Effect perform ensure ;
 .use "@plylang/refs" Ref new .newRef read write modify_ ;
@@ -322,6 +322,70 @@
   LiveStream
 ;
 
+.def mapMaybeOcc ( ( Occurrence a ) ( a -- ( Maybe b ) ) -- ( Maybe ( Occurrence b ) ) )
+  [ Occurrence>> ] dip call
+  swap [ swap Occurrence ] cons map
+;
+
+.def filterMapLater ( ( Stream a ) ( a -- ( Maybe b ) ) -- ( Array ( Occurrence b ) ) )
+  [ occurrences ] dip [ mapMaybeOcc ] cons mapMaybe
+;
+
+.def filterMapListener ( a Num ( a -- ( Maybe b ) ) ( b Num -- ( Effect Unit ) ) -- ( Effect Unit ) )
+  [ [ swap ] dip call ] dip
+  swap
+  [ Just -> Just>> swap [ swap ] dip call,
+    Nothing -> drop drop2 [ unit ] Effect ] call
+;
+
+.def filterMapSubscribe ( ( b Num -- ( Effect Unit ) ) ( Stream a ) ( a -- ( Maybe b ) ) -- ( Effect Unit ) )
+  rot [ filterMapListener ] cons cons swap listenAt
+;
+
+'' Maps each occurrence to a Maybe, keeping only Just values and preserving timestamps.
+..def filterMap ( ( Stream a ) ( a -- ( Maybe b ) ) -- ( Stream b ) )
+  dup2 [ filterMapLater ] cons cons
+  unrot [ filterMapSubscribe ] cons cons
+  LiveStream
+;
+
+.data DistinctAcc a .last (Maybe a) .out (STArray (Occurrence a)) ;
+
+.def isFresh ( Setoid a => a ( Maybe a ) -- Bool )
+  _ Just -> Just>> equal not,
+  _ Nothing -> drop2 true
+;
+
+.def distinctStep ( Setoid a => ( DistinctAcc a ) ( Occurrence a ) -- ( DistinctAcc a ) )
+  dup value>> pick last>> isFresh
+  [ dup value>> Just [ [ out>> ] dip push ] dip swap DistinctAcc ]
+  [ drop ]
+  if
+;
+
+.def distinctLater ( Setoid a => ( Stream a ) -- ( Array ( Occurrence a ) ) )
+  occurrences Nothing new DistinctAcc [ distinctStep ] fold out>> unsafeFreeze
+;
+
+.def distinctListener ( Setoid a => a Num ( Ref ( Maybe a ) ) ( a Num -- ( Effect Unit ) ) -- ( Effect Unit ) )
+  [ pick over read isFresh ] dip
+  swap
+  [ [ pick Just write ] dip call ]
+  [ drop2 drop2 [ unit ] Effect ]
+  if
+;
+
+.def distinctSubscribe ( Setoid a => ( a Num -- ( Effect Unit ) ) ( Stream a ) -- ( Effect Unit ) )
+  [ Nothing newRef swap [ distinctListener ] cons cons ] dip listenAt
+;
+
+'' Drops consecutive occurrences whose values are equal to the previous emitted value.
+..def distinct ( Setoid a => ( Stream a ) -- ( Stream a ) )
+  dup [ distinctLater ] cons
+  swap [ distinctSubscribe ] cons
+  LiveStream
+;
+
 .impl Functor Stream
   .map mapStream
 ;
@@ -361,4 +425,16 @@
   < 1 1 Occurrence 2 4 Occurrence 3 2 Occurrence > streamFrom
   [ 3 gt ] partition
   [ occurrences ] bia
+;
+
+.test "filterMap keeps Just values and timestamps" < < 2 20 Occurrence 4 40 Occurrence > >
+  < 1 1 Occurrence 2 2 Occurrence 3 1 Occurrence 4 4 Occurrence > streamFrom
+  [ dup 1 gt [ 10 mul Just ] [ drop Nothing ] if ] filterMap
+  occurrences
+;
+
+.test "distinct drops consecutive duplicates" < < 1 1 Occurrence 3 2 Occurrence 5 1 Occurrence > >
+  < 1 1 Occurrence 2 1 Occurrence 3 2 Occurrence 4 2 Occurrence 5 1 Occurrence > streamFrom
+  distinct
+  occurrences
 ;

@@ -121,6 +121,7 @@ Samples each emitted behavior at the moment its occurrence arrives.
 #### `.def switchLatest ( ( Behavior ( Stream a ) ) -- ( Stream a ) ) ;`
 
 Flattens a behavior of streams by forwarding occurrences from whichever inner stream is active at each moment.
+On live subscriptions, switches cleanly to each new inner stream and cancels the previous inner subscription.
 
 #### `.def switchStreamFrom ( ( Stream ( Stream a ) ) -- ( Behavior ( Stream a ) ) ) ;`
 
@@ -129,6 +130,10 @@ Behavior returning a stream that switches to each new inner stream emitted by th
 #### `.def switchStream ( ( Stream ( Stream a ) ) -- ( Now ( Stream a ) ) ) ;`
 
 Flattens a stream of streams, switching to each inner stream from the moment it arrives.
+
+#### `.def switchMap ( ( Stream a ) ( a -- ( Stream b ) ) -- ( Now ( Stream b ) ) ) ;`
+
+Maps each occurrence to an inner stream and switches to the latest inner stream, cancelling the previous one.
 
 ```ply
 < 1 < 0 "early" Occurrence 1 "a" Occurrence 2 "b" Occurrence > streamFrom Occurrence 3 < 3 "c" Occurrence 4 "d" Occurrence > streamFrom Occurrence > streamFrom switchStream 0 runAt occurrences  ' => < 1 "a" Occurrence 2 "b" Occurrence 3 "c" Occurrence 4 "d" Occurrence >
@@ -307,7 +312,7 @@ Extracts the value of a resolved or pending future; throws if the future is Neve
 
 - [Occurrence](#plylangreactiveoccurrence): `Occurrence`
 - [Behavior](#plylangreactivebehavior): `Behavior`, `BehaviorKind`, `Constant`, `Discrete`, `Continuous`, `sampleAt`, `behaviorKind`, `changes`, `fromFunction`, `constant`, `behavior`, `openBehavior`, `sealBehavior`
-- [Stream](#plylangreactivestream): `Stream`, `streamFrom`, `occurrences`, `emptyStream`, `moments`, `fromTime`, `openStream`, `sealStream`
+- [Stream](#plylangreactivestream): `Stream`, `streamFrom`, `occurrences`, `emptyStream`, `filterMap`, `distinct`, `moments`, `fromTime`, `openStream`, `sealStream`
 - [Future](#plylangreactivefuture): `Future`, `FutureState`, `Resolved`, `Pending`, `NeverState`, `futureState`, `neverFuture`, `futureAt`, `openFuture`, `sealFuture`
 - [Now](#plylangreactivenow): `clock`, `Now`, `runNow`, `runAt`, `sample`, `runEffect`, `plan`, `nextOccurrenceFrom`, `nextOccurrence`
 - [Loop](#plylangreactiveloop): `Forward`, `openLoop`, `sealLoop`, `loop`
@@ -626,4 +631,12 @@ Replaces each occurrence value in a stream with its own timestamp.
 #### `.def fromTime ( ( Stream a ) Num -- ( Stream a ) ) ;`
 
 Drops occurrences before the given timestamp, keeping those at or after it.
+
+#### `.def filterMap ( ( Stream a ) ( a -- ( Maybe b ) ) -- ( Stream b ) ) ;`
+
+Maps each occurrence to a Maybe, keeping only Just values and preserving timestamps.
+
+#### `.def distinct ( Setoid a => ( Stream a ) -- ( Stream a ) ) ;`
+
+Drops consecutive occurrences whose values are equal to the previous emitted value.
 

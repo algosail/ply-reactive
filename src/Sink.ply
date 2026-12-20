@@ -2,20 +2,22 @@
 '' observe subscribes when its effect runs. A producer subscribes on the first read.
 '' The producer's cleanup runs when its last listener leaves.
 
-.use "@plylang/prelude" map fold equal gt inc dec ;
+.use "@plylang/prelude" map fold equal gt add inc dec append lift2 ;
 .use "@plylang/maybe" Maybe Just Nothing ;
 .use "@plylang/effect" Effect perform ensure ;
 .use "@plylang/refs" Ref new read write modify modify_ ;
 .use "Behavior"
-  Behavior BehaviorKind Constant Discrete Continuous sampleAt behaviorKind constant behavior
+  Behavior BehaviorKind Constant Discrete Continuous sampleAt behaviorKind changes constant
+  behavior
 ;
-.use "Now" clock ;
+.use "Now" clock runNow ;
 .use "Occurrence" Occurrence ;
-.use "Sample" snapshot ;
+.use "Sample" snapshot applyAt filterAt keepWhen sampleLatest ;
 .use "Stream"
   Stream Live StreamStore storeEvents occurrences insertOccurrence LiveStream addListener
-  listenAt openStream sealStream
+  listenAt openStream sealStream filterMap distinct
 ;
+.use "SwitchStream" switchStream switchMap ;
 
 '' Pair of a live stream and a push function that records occurrences at explicit timestamps.
 ..data StreamSink a .stream (Stream a) .push (a Num --) ;
@@ -275,4 +277,130 @@
   swap [ mute ] observe perform
   perform drop drop
   read
+;
+
+.def collectHit ( a Num ( Ref ( Array a ) ) -- ( Effect Unit ) )
+  [ drop ] dip [ swap [ append ] cons modify_ unit ] cons cons Effect
+;
+
+.test "liveFilterMap" < < 20 40 > >
+  streamSink
+  dup stream>> [ dup 1 gt [ 10 add Just ] [ drop Nothing ] if ] filterMap
+  <> new dup [ collectHit ] cons
+  rot listenAt drop
+  over 1 1 pushAt
+  over 10 2 pushAt
+  over 0 3 pushAt
+  swap 30 4 pushAt
+  read
+;
+
+.test "liveDistinct" < < 1 2 1 > >
+  streamSink
+  dup stream>> distinct
+  <> new dup [ collectHit ] cons
+  rot listenAt drop
+  over 1 1 pushAt
+  over 1 2 pushAt
+  over 2 3 pushAt
+  over 2 4 pushAt
+  swap 1 5 pushAt
+  read
+;
+
+.test "liveKeepWhen" < < "b" > >
+  false behaviorSink
+  streamSink
+  dup stream>> pick behavior>> keepWhen
+  <> new dup [ collectHit ] cons
+  rot listenAt drop
+  over "a" 1 pushAt
+  rot push>> true swap call
+  swap "b" 2 pushAt
+  read
+;
+
+.test "liveFilterAt" < < 5 > >
+  [ 10 gt ] behaviorSink
+  streamSink
+  dup stream>> pick behavior>> filterAt
+  <> new dup [ collectHit ] cons
+  rot listenAt drop
+  over 5 1 pushAt
+  rot push>> [ 3 gt ] swap call
+  swap 5 2 pushAt
+  read
+;
+
+.test "liveApplyAt" < < 11 101 > >
+  [ 10 add ] behaviorSink
+  streamSink
+  dup stream>> pick behavior>> applyAt
+  <> new dup [ collectHit ] cons
+  rot listenAt drop
+  over 1 1 pushAt
+  rot push>> [ 100 add ] swap call
+  swap 1 2 pushAt
+  read
+;
+
+.test "liveSampleLatest" < < 42 > >
+  42 constant
+  streamSink
+  dup stream>> sampleLatest
+  <> new dup [ collectHit ] cons
+  rot listenAt drop
+  swap rot 1 pushAt
+  read
+;
+
+.test "liveBehaviorAp" < < 12 15 > >
+  1 behaviorSink
+  10 behaviorSink
+  over behavior>> over behavior>> [ add ] lift2 changes
+  <> new dup [ collectHit ] cons
+  rot listenAt drop
+  rot push>> 2 swap call
+  swap push>> 13 swap call
+  read
+;
+
+.def runTwo ( ( Effect Unit ) ( Effect Unit ) -- Unit ) [ perform drop ] dip perform ;
+
+.def trackSub ( ( a Num -- ( Effect Unit ) ) ( Stream a ) ( Ref Num ) -- ( Effect Unit ) )
+  [ listenAt ] dip
+  [ [ inc ] modify_ unit ] cons Effect
+  [ runTwo ] cons cons Effect
+;
+
+.def trackCancel ( ( Stream a ) ( Ref Num ) -- ( Stream a ) )
+  over [ occurrences ] cons
+  unrot [ trackSub ] cons cons
+  LiveStream
+;
+
+.data SwitchCase
+  .cancels (Ref Num)
+  .seen (Ref (Array Str))
+  .outer (StreamSink (Stream Str))
+  .first (StreamSink Str)
+  .second (StreamSink Str)
+;
+
+.def runSwitchCase ( SwitchCase -- ( Array Str ) Num )
+  dup outer>> stream>> switchStream runNow
+  over seen>> [ collectHit ] cons
+  swap listenAt
+  over [ outer>> ] [ first>> stream>> ] [ cancels>> ] tri trackCancel 1 pushAt
+  over first>> "a1" 2 pushAt
+  over [ outer>> ] [ second>> stream>> ] [ cancels>> ] tri trackCancel 3 pushAt
+  over first>> "a2" 4 pushAt
+  over second>> "b1" 5 pushAt
+  perform drop
+  dup second>> "b2" 6 pushAt
+  [ seen>> read ] [ cancels>> read ] bi
+;
+
+.test "liveSwitchStreamCancelsInnerAndStopsOnUnsub" < < "a1" "b1" > 2 >
+  0 new <> new streamSink streamSink streamSink SwitchCase runSwitchCase
 ;

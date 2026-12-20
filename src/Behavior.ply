@@ -144,8 +144,18 @@
   [ occurrences ] dip [ atOcc ] cons map
 ;
 
+.def pointedListener ( Num Num ( Num -- a ) ( a Num -- ( Effect Unit ) ) -- ( Effect Unit ) )
+  [ nip ] dip2 [ over swap call swap ] dip call
+;
+
+.def pointedSubscribe ( ( a Num -- ( Effect Unit ) ) ( Stream Num ) ( Num -- a ) -- ( Effect Unit ) )
+  rot [ pointedListener ] cons cons swap listenAt
+;
+
 .def pointed ( ( Stream Num ) ( Num -- a ) -- ( Stream a ) )
-  [ pointedLater ] cons cons Fixed
+  dup2 [ pointedLater ] cons cons
+  unrot [ pointedSubscribe ] cons cons
+  LiveStream
 ;
 
 .def mixed ( ( BehaviorKind a ) ( BehaviorKind c ) ( Num -- b ) -- ( BehaviorKind b ) )

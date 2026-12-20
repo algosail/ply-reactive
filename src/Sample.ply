@@ -80,9 +80,19 @@
   [ occurrences ] dip [ applyOne ] cons map
 ;
 
+.def applyListener ( a Num ( Behavior ( a -- b ) ) ( b Num -- ( Effect Unit ) ) -- ( Effect Unit ) )
+  [ over sampleAt rot swap call swap ] dip call
+;
+
+.def applySubscribe ( ( b Num -- ( Effect Unit ) ) ( Stream a ) ( Behavior ( a -- b ) ) -- ( Effect Unit ) )
+  rot [ applyListener ] cons cons swap listenAt
+;
+
 '' Applies a time-varying function behavior to each occurrence value of a stream.
 ..def applyAt ( ( Stream a ) ( Behavior ( a -- b ) ) -- ( Stream b ) )
-  [ applyLater ] cons cons Fixed
+  dup2 [ applyLater ] cons cons
+  unrot [ applySubscribe ] cons cons
+  LiveStream
 ;
 
 .def keepHit ( ( Occurrence a ) ( Behavior ( a -- Bool ) ) -- ( Maybe ( Occurrence a ) ) )
@@ -95,9 +105,23 @@
   [ occurrences ] dip [ keepHit ] cons mapMaybe
 ;
 
+.def filterAtListener ( a Num ( Behavior ( a -- Bool ) ) ( a Num -- ( Effect Unit ) ) -- ( Effect Unit ) )
+  [ over sampleAt pick swap call ] dip
+  swap
+  [ call ]
+  [ drop2 drop [ unit ] Effect ]
+  if
+;
+
+.def filterAtSubscribe ( ( a Num -- ( Effect Unit ) ) ( Stream a ) ( Behavior ( a -- Bool ) ) -- ( Effect Unit ) )
+  rot [ filterAtListener ] cons cons swap listenAt
+;
+
 '' Keeps stream occurrences whose values satisfy the time-varying predicate behavior at their occurrence times.
 ..def filterAt ( ( Stream a ) ( Behavior ( a -- Bool ) ) -- ( Stream a ) )
-  [ filterLater ] cons cons Fixed
+  dup2 [ filterLater ] cons cons
+  unrot [ filterAtSubscribe ] cons cons
+  LiveStream
 ;
 
 .example "filterAt" < < 4 5 Occurrence > >
@@ -115,9 +139,23 @@
   [ occurrences ] dip [ keepWhenHit ] cons mapMaybe
 ;
 
+.def keepWhenListener ( a Num ( Behavior Bool ) ( a Num -- ( Effect Unit ) ) -- ( Effect Unit ) )
+  [ over sampleAt ] dip
+  swap
+  [ call ]
+  [ drop2 drop [ unit ] Effect ]
+  if
+;
+
+.def keepWhenSubscribe ( ( a Num -- ( Effect Unit ) ) ( Stream a ) ( Behavior Bool ) -- ( Effect Unit ) )
+  rot [ keepWhenListener ] cons cons swap listenAt
+;
+
 '' Keeps stream occurrences only when the boolean behavior is true at their occurrence times.
 ..def keepWhen ( ( Stream a ) ( Behavior Bool ) -- ( Stream a ) )
-  [ keepLater ] cons cons Fixed
+  dup2 [ keepLater ] cons cons
+  unrot [ keepWhenSubscribe ] cons cons
+  LiveStream
 ;
 
 .example "keepWhen" < < 4 "ok" Occurrence > >
@@ -134,7 +172,17 @@
   occurrences [ sampleHit ] map
 ;
 
+.def sampleLatestListener ( ( Behavior a ) Num ( a Num -- ( Effect Unit ) ) -- ( Effect Unit ) )
+  [ tuck sampleAt swap ] dip call
+;
+
+.def sampleLatestSubscribe ( ( a Num -- ( Effect Unit ) ) ( Stream ( Behavior a ) ) -- ( Effect Unit ) )
+  [ [ sampleLatestListener ] cons ] dip listenAt
+;
+
 '' Samples each emitted behavior at the moment its occurrence arrives.
 ..def sampleLatest ( ( Stream ( Behavior a ) ) -- ( Stream a ) )
-  [ sampleLatestLater ] cons Fixed
+  dup [ sampleLatestLater ] cons
+  swap [ sampleLatestSubscribe ] cons
+  LiveStream
 ;

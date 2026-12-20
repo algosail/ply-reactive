@@ -7,7 +7,8 @@
   constant behavior openBehavior sealBehavior
 ;
 ..use "Stream"
-  Stream streamFrom occurrences emptyStream moments fromTime openStream sealStream
+  Stream streamFrom occurrences emptyStream filterMap distinct moments fromTime openStream
+  sealStream
 ;
 ..use "Future"
   Future FutureState Resolved Pending NeverState futureState neverFuture futureAt openFuture

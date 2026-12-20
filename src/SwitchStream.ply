@@ -1,12 +1,14 @@
 '' Follow whichever stream a behavior holds at each moment.
 
-.use "@plylang/prelude" map filter fold isEmpty and lt gte ;
+.use "@plylang/prelude" map filter fold append isEmpty and lt gte ;
 .use "@plylang/arrays/Array/ST" STArray new pushAll unsafeFreeze ;
+.use "@plylang/effect" Effect perform ;
+.use "@plylang/refs" Ref new .newRef read write ;
 .use "Behavior" Behavior BehaviorKind Continuous Constant Discrete sampleAt behaviorKind ;
 .use "Hold" stepperFrom ;
-.use "Now" Now sample runAt ;
+.use "Now" Now clock sample runAt ;
 .use "Occurrence" Occurrence ;
-.use "Stream" Stream emptyStream occurrences streamFrom ;
+.use "Stream" Stream LiveStream emptyStream occurrences streamFrom listenAt ;
 
 '' The buffer is frozen once, when the cut finishes.
 .data Cut a .acc (STArray (Occurrence a)) .stream (Stream a) .start Num ;
@@ -63,8 +65,56 @@
   _ Discrete -> Discrete>> walked
 ;
 
+.def switchLater ( ( Behavior ( Stream a ) ) -- ( Array ( Occurrence a ) ) )
+  dup behaviorKind turned occurrences
+;
+
+.data Switcher a
+  .cb (a Num -- (Effect Unit))
+  .innerStop (Ref (Effect Unit))
+;
+
+.def attachInner ( ( Stream a ) ( Switcher a ) -- )
+  dup innerStop>> read perform drop
+  dup cb>> rot listenAt
+  swap innerStop>> swap write
+;
+
+.def onOuter ( ( Stream a ) Num ( Switcher a ) -- ( Effect Unit ) )
+  [ drop ] dip attachInner [ unit ] Effect
+;
+
+.def stopAll ( ( Effect Unit ) ( Switcher a ) -- Unit )
+  [ perform drop ] dip
+  innerStop>> dup read perform drop
+  [ unit ] Effect write
+  unit
+;
+
+.def subscribeDiscrete ( ( a Num -- ( Effect Unit ) ) ( Behavior ( Stream a ) ) ( Stream ( Stream a ) ) -- ( Effect Unit ) )
+  [ [ [ unit ] Effect newRef Switcher ] dip
+    clock sampleAt over attachInner ] dip
+  over [ onOuter ] cons swap listenAt
+  swap [ stopAll ] cons cons Effect
+;
+
+.def switchKindSubscribe ( ( a Num -- ( Effect Unit ) ) ( Behavior ( Stream a ) ) ( BehaviorKind ( Stream a ) ) -- ( Effect Unit ) )
+  _ _ Constant -> drop 0 sampleAt listenAt,
+  _ _ Continuous -> drop2 drop "flow" throw,
+  _ _ Discrete -> Discrete>> subscribeDiscrete
+;
+
+.def switchSubscribe ( ( a Num -- ( Effect Unit ) ) ( Behavior ( Stream a ) ) -- ( Effect Unit ) )
+  dup behaviorKind switchKindSubscribe
+;
+
 '' Flattens a behavior of streams by forwarding occurrences from whichever inner stream is active at each moment.
-..def switchLatest ( ( Behavior ( Stream a ) ) -- ( Stream a ) ) dup behaviorKind turned ;
+'' On live subscriptions, switches cleanly to each new inner stream and cancels the previous inner subscription.
+..def switchLatest ( ( Behavior ( Stream a ) ) -- ( Stream a ) )
+  dup [ switchLater ] cons
+  swap [ switchSubscribe ] cons
+  LiveStream
+;
 
 '' Behavior returning a stream that switches to each new inner stream emitted by the outer stream.
 ..def switchStreamFrom ( ( Stream ( Stream a ) ) -- ( Behavior ( Stream a ) ) )
@@ -74,6 +124,11 @@
 '' Flattens a stream of streams, switching to each inner stream from the moment it arrives.
 ..def switchStream ( ( Stream ( Stream a ) ) -- ( Now ( Stream a ) ) )
   switchStreamFrom sample
+;
+
+'' Maps each occurrence to an inner stream and switches to the latest inner stream, cancelling the previous one.
+..def switchMap ( ( Stream a ) ( a -- ( Stream b ) ) -- ( Now ( Stream b ) ) )
+  map switchStream
 ;
 
 ' switchStream hears the latest inner stream from the moment it arrives.
@@ -92,4 +147,10 @@
       > streamFrom Occurrence
   > streamFrom
   switchStream 0 runAt occurrences
+;
+
+.test "switchMap maps and switches streams" < < 1 "x" Occurrence 3 "y" Occurrence > >
+  < 1 "x" Occurrence 3 "y" Occurrence > streamFrom
+  [ dup 1 swap Occurrence <> swap append swap 3 swap Occurrence append streamFrom ]
+  switchMap 0 runAt occurrences
 ;
